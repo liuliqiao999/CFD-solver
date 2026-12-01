@@ -25,9 +25,11 @@ def dimension_equal(dim_a, dim_b):
 # Geometry
 area = dimension_power(length, 2)
 volume = dimension_power(length, 3)
+
 # Kinematics
 velocity = dimension_divide(length, time)
 acceleration = dimension_divide(velocity, time)
+
 # Mechanics
 density = dimension_divide(mass, volume)
 momentum = dimension_multiply(mass, velocity)
@@ -35,13 +37,16 @@ force = dimension_multiply(mass, acceleration)
 pressure = dimension_divide(force, area)
 specific_volume = dimension_power(density, -1)
 compressibility = dimension_power(pressure, -1)
+
 # Energy
 energy = dimension_multiply(force, length)
 power = dimension_divide(energy, time)
+
 # Fluid mechanics
 dynamic_viscosity = dimension_multiply(pressure, time)
 kinematic_viscosity = dimension_divide(dynamic_viscosity, density)
 shear_rate = dimension_power(time, -1)
+
 # Generalised Newtonian Fluid (GNF)
 def consistency_index(n):
     return dimension_multiply(pressure, dimension_power(time, n))
@@ -58,13 +63,17 @@ specific_entropy = dimension_divide(specific_energy, temperature)
 molar_mass = dimension_divide(mass, amount_of_substance)
 molar_energy = dimension_divide(energy, amount_of_substance)
 molar_entropy = dimension_divide(molar_energy, temperature)
+
+
 ########## /////----------Transport properties----------///// ##########
 mass_diffusivity = dimension_divide(area, time)
+
 
 ########## /////----------Interfacial properties----------///// ##########
 surface_tension = dimension_divide(force, length)
 surface_tension_temperature_derivative = dimension_divide(surface_tension, temperature)
 surface_tension_pressure_derivative = dimension_divide(surface_tension, pressure)
+
 
 ########## /////----------Electromagnetic quantities----------///// ##########
 electric_charge = dimension_multiply(electric_current, time)
@@ -76,6 +85,7 @@ magnetic_flux_density = dimension_divide(force, dimension_multiply(electric_curr
 magnetic_field_strength = dimension_divide(electric_current, length)
 magnetic_flux = dimension_multiply(magnetic_flux_density, area)
 electric_inductance = dimension_divide(magnetic_flux, electric_current)
+
 # Electromagnetic material properties
 electrical_conductivity = dimension_divide(electric_conductance, length)
 electrical_resistivity = dimension_multiply(electric_resistance, length)
@@ -83,6 +93,7 @@ electric_permittivity = dimension_divide(electric_capacitance, length)
 magnetic_permeability = dimension_divide(magnetic_flux_density, magnetic_field_strength)
 magnetisation = magnetic_field_strength.copy()
 magnetic_diffusivity = dimension_power(dimension_multiply(magnetic_permeability, electrical_conductivity), -1)
+
 # Electromagnetic field quantities
 electric_field_strength = dimension_divide(electric_potential, length)
 electric_charge_density = dimension_divide(electric_charge, volume)
