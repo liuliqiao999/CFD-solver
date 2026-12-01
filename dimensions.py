@@ -53,7 +53,11 @@ thermal_conductivity = power - length - temperature
 thermal_diffusivity = thermal_conductivity - density - specific_heat_capacity
 thermal_expansion = - temperature
 thermal_effusivity = 0.5 * (thermal_conductivity + density + specific_heat_capacity)
-
+specific_energy = dimension_divide(energy, mass)
+specific_entropy = dimension_divide(specific_energy, temperature)
+molar_mass = dimension_divide(mass, amount_of_substance)
+molar_energy = dimension_divide(energy, amount_of_substance)
+molar_entropy = dimension_divide(molar_energy, temperature)
 ########## /////----------Transport properties----------///// ##########
 mass_diffusivity = dimension_divide(area, time)
 
