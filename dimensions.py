@@ -79,4 +79,11 @@ electric_permittivity = dimension_divide(electric_capacitance, length)
 magnetic_permeability = dimension_divide(magnetic_flux_density, magnetic_field_strength)
 magnetisation = magnetic_field_strength.copy()
 magnetic_diffusivity = dimension_power(dimension_multiply(magnetic_permeability, electrical_conductivity), -1)
+# Electromagnetic field quantities
+electric_field_strength = dimension_divide(electric_potential, length)
+electric_charge_density = dimension_divide(electric_charge, volume)
+electric_current_density = dimension_divide(electric_current, area)
+electric_displacement = dimension_divide(electric_charge, area)
+force_density = dimension_divide(force, volume)
+volumetric_heat_source = dimension_divide(power, volume)
 
