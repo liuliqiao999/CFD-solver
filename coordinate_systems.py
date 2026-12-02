@@ -211,6 +211,8 @@ class Coordinate3D:
         x = r * np.sin(theta_rad) * np.cos(phi_rad)
         y = r * np.sin(theta_rad) * np.sin(phi_rad)
         z = r * np.cos(theta_rad)
+        if theta == 0 or theta == 180:
+            x = y = 0.0
         return [t, x, y, z]
 
     def transform(self, target_system=cartesian):
@@ -259,5 +261,98 @@ def metric_tensor(jacobian):
 def volume_factor(jacobian):
     return np.abs(np.linalg.det(jacobian))
 
+kronecker_delta = np.eye(3)
+
+levi_civita = np.zeros((3, 3, 3))
+levi_civita[[0, 1, 2], [1, 2, 0], [2, 0, 1]] = 1
+levi_civita[[0, 1, 2], [2, 0, 1], [1, 2, 0]] = -1
 
 
+########## /////----------Calculus & Operators----------///// ##########
+# Only handles differential operators, not numerical differentiation.
+# Angular derivatives are evaluated in radians.
+# Vector and tensor outputs use local orthonormal bases.
+# Derivatives along inactive spatial axes are zero.
+def gradient(partial_derivatives, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3,):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    return partial_derivatives / scale_factors
+
+def area_factors(scale_factors):
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    h1, h2, h3 = scale_factors
+    return np.array([h2 * h3, h1 * h3, h1 * h2])
+
+def divergence(partial_derivatives, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3,):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    return np.sum(partial_derivatives) / np.prod(scale_factors)
+
+def vector_gradient(partial_derivatives, basis, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3, 3):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    return (basis.T @ partial_derivatives) / scale_factors
+
+def tensor_divergence(partial_derivatives, basis, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3, 3, 3):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    scaled_basis = basis / scale_factors
+    return basis.T @ np.einsum("ijk,jk->i", partial_derivatives, scaled_basis)
+
+def strain_rate_tensor(velocity_gradient):
+    return 0.5 * (velocity_gradient + velocity_gradient.T)
+
+def rotation_rate_tensor(velocity_gradient):
+    return 0.5 * (velocity_gradient - velocity_gradient.T)
+
+def shear_rate(strain_rate):
+    return np.sqrt(2.0 * np.sum(strain_rate ** 2))
+
+def curl(partial_derivatives, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3, 3):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    return np.einsum("ijk,jk->i", levi_civita, partial_derivatives) / area_factors(scale_factors)
+
+def angular_velocity(partial_derivatives, scale_factors):
+    return 0.5 * curl(partial_derivatives, scale_factors)
+
+def deviatoric_tensor(tensor):
+    return tensor - np.trace(tensor) / 3.0 * kronecker_delta
+
+def tensor_invariants(tensor):
+    I1 = np.trace(tensor)
+    I2 = 0.5 * (I1 ** 2 - np.trace(tensor @ tensor))
+    I3 = np.linalg.det(tensor)
+    return np.array([I1, I2, I3])
