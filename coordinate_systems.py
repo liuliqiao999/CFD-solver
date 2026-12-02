@@ -2,7 +2,6 @@
 Defines coordinate systems and transformations
 """
 import numpy as np
-import dimensions as dim
 
 ########## /////----------Coordinate system definition----------///// ##########
 cartesian = 0
@@ -261,6 +260,13 @@ def metric_tensor(jacobian):
 def volume_factor(jacobian):
     return np.abs(np.linalg.det(jacobian))
 
+def double_contraction(tensor_a, tensor_b):
+    tensor_a = np.asarray(tensor_a, dtype = float)
+    tensor_b = np.asarray(tensor_b, dtype = float)
+    if tensor_a.shape != (3, 3) or tensor_b.shape != (3, 3):
+        raise ValueError("Invalid tensor shape")
+    return np.sum(tensor_a * tensor_b)
+
 kronecker_delta = np.eye(3)
 
 levi_civita = np.zeros((3, 3, 3))
@@ -325,6 +331,17 @@ def tensor_divergence(partial_derivatives, basis, scale_factors):
     scaled_basis = basis / scale_factors
     return basis.T @ np.einsum("ijk,jk->i", partial_derivatives, scaled_basis)
 
+def tensor_gradient(partial_derivatives, basis, scale_factors):
+    partial_derivatives = np.asarray(partial_derivatives, dtype = float)
+    scale_factors = np.asarray(scale_factors, dtype = float)
+    if partial_derivatives.shape != (3, 3, 3):
+        raise ValueError("Invalid partial derivative shape")
+    if scale_factors.shape != (3,):
+        raise ValueError("Invalid scale factor shape")
+    if np.any(scale_factors == 0):
+        raise ValueError("Coordinate singularity")
+    return np.einsum("ia,jb,ijc->abc", basis, basis, partial_derivatives) / scale_factors
+
 def strain_rate_tensor(velocity_gradient):
     return 0.5 * (velocity_gradient + velocity_gradient.T)
 
@@ -332,7 +349,7 @@ def rotation_rate_tensor(velocity_gradient):
     return 0.5 * (velocity_gradient - velocity_gradient.T)
 
 def shear_rate(strain_rate):
-    return np.sqrt(2.0 * np.sum(strain_rate ** 2))
+    return np.sqrt(2.0 * double_contraction(strain_rate, strain_rate))
 
 def curl(partial_derivatives, scale_factors):
     partial_derivatives = np.asarray(partial_derivatives, dtype = float)
@@ -353,6 +370,17 @@ def deviatoric_tensor(tensor):
 
 def tensor_invariants(tensor):
     I1 = np.trace(tensor)
-    I2 = 0.5 * (I1 ** 2 - np.trace(tensor @ tensor))
+    I2 = 0.5 * (I1 ** 2 - double_contraction(tensor, tensor.T))
     I3 = np.linalg.det(tensor)
     return np.array([I1, I2, I3])
+
+def material_derivative(time_derivative, spatial_gradient, velocity):
+    time_derivative = np.asarray(time_derivative, dtype = float)
+    spatial_gradient = np.asarray(spatial_gradient, dtype = float)
+    velocity = np.asarray(velocity, dtype = float)
+    if velocity.shape != (3,):
+        raise ValueError("Invalid velocity shape")
+    if spatial_gradient.shape != time_derivative.shape + (3,):
+        raise ValueError("Invalid spatial gradient shape")
+    return time_derivative + spatial_gradient @ velocity
+
