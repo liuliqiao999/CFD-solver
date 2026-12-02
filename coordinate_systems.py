@@ -29,9 +29,47 @@ cartesian_coordinates_3d = np.zeros(4)   #[t,x,y,z]
 cylindrical_coordinates_3d = np.zeros(4) #[t,r,theta,z]
 spherical_coordinates_3d = np.zeros(4)   #[t,r,theta,phi]
 
+
+########## /////----------Transformation Calculations----------///// ##########
+"""
+[cos -sin 0]
+[sin  cos 0]
+[ 0    0  1]
+"""
+def rotation_matrix(theta, active_axes = None):
+    if active_axes is None:
+        active_axes = xy_plane
+    if list(active_axes) not in spatial_planes:
+        raise ValueError("Invalid rotation plane")
+    theta_rad = np.deg2rad(theta)
+    c, s = np.cos(theta_rad), np.sin(theta_rad)
+    matrix = np.eye(3)
+    indices = np.flatnonzero(active_axes)
+    matrix[np.ix_(indices, indices)] = np.array([[c, -s],[s,  c]])
+    return matrix
+
+def transformation_matrix(self, source_system = cartesian, target_system = cartesian):
+    source_basis = self.basis_matrix(source_system)
+    target_basis = self.basis_matrix(target_system)
+    return target_basis.T @ source_basis
+
+def transform_vector(vector, source_basis, target_basis):
+    vector = np.asarray(vector, dtype = float)
+    matrix = transformation_matrix(source_basis, target_basis)
+    if vector.shape != (3,):
+        raise ValueError("Invalid vector shape")
+    return matrix @ vector
+
+def transform_tensor(tensor, source_basis, target_basis):
+    tensor = np.asarray(tensor, dtype = float)
+    matrix = transformation_matrix(source_basis, target_basis)
+    if tensor.shape != (3, 3):
+        raise ValueError("Invalid tensor shape")
+    return matrix @ tensor @ matrix.T
+
 ########## /////----------2D coordinate system----------///// ##########
 class Coordinate2D:
-    def __init__(self, coordinates, active_axes=None, source_system=cartesian):
+    def __init__(self, coordinates, active_axes = None, source_system = cartesian):
         if active_axes is None:
             active_axes = xy_plane
         if len(active_axes) != 3:
@@ -45,7 +83,7 @@ class Coordinate2D:
             raise ValueError("Invalid 2D coordinate system")
         if source_system == polar:
             coordinates = self.from_polar(coordinates)
-        coordinates = np.asarray(coordinates, dtype=float)
+        coordinates = np.asarray(coordinates, dtype = float)
         if coordinates.shape == (3,):
             self.t = coordinates[0]
             spatial = iter(coordinates[1:])
@@ -62,7 +100,7 @@ class Coordinate2D:
         return [self.t, self.x, self.y, self.z]
 
     def spatial_vector(self):
-        return np.array(self.to_list()[1:], dtype=float)
+        return np.array(self.to_list()[1:], dtype = float)
 
     def spatial_dimension(self):
         return sum(self.active_axes)
@@ -95,9 +133,20 @@ class Coordinate2D:
         else:
             raise ValueError("Invalid 2D coordinate system")
 
+    def scale_factors(self, coordinate_system = cartesian):
+        if coordinate_system == cartesian:
+            return np.ones(3)
+        elif coordinate_system == polar:
+            r = self.to_polar()[1]
+            factors = np.ones(3)
+            factors[self.active_axes] = [1.0, r]
+            return factors
+        else:
+            raise ValueError("Invalid 2D coordinate system")
+
 ########## /////----------3D coordinate system----------///// ##########
 class Coordinate3D:
-    def __init__(self, coordinates, source_system=cartesian):
+    def __init__(self, coordinates, source_system = cartesian):
         if source_system not in coordinate_systems_3d:
             raise ValueError("Invalid 3D coordinate system")
         self.active_axes = xyz_space.copy()
@@ -105,7 +154,7 @@ class Coordinate3D:
             coordinates = self.from_cylindrical(coordinates)
         elif source_system == spherical:
             coordinates = self.from_spherical(coordinates)
-        coordinates = np.asarray(coordinates, dtype=float)
+        coordinates = np.asarray(coordinates, dtype = float)
         if coordinates.shape != (4,):
             raise ValueError("Invalid coordinate length")
         self.t, self.x, self.y, self.z = coordinates
@@ -114,7 +163,7 @@ class Coordinate3D:
         return [self.t, self.x, self.y, self.z]
 
     def spatial_vector(self):
-        return np.array(self.to_list()[1:], dtype=float)
+        return np.array(self.to_list()[1:], dtype = float)
 
     def spatial_dimension(self):
         return sum(self.active_axes)
@@ -165,4 +214,33 @@ class Coordinate3D:
             return self.to_spherical()
         else:
             raise ValueError("Invalid 3D coordinate system")
+
+    def basis_matrix(self, coordinate_system = cartesian):
+        if coordinate_system == cartesian:
+            return np.eye(3)
+        elif coordinate_system == cylindrical:
+            theta = self.to_cylindrical()[2]
+            return rotation_matrix(theta, xy_plane)
+        elif coordinate_system == spherical:
+            _, _, theta, phi = self.to_spherical()
+            permutation = np.array([[1, 0, 0],[0, 0, 1],[0, -1, 0]])
+            return (rotation_matrix(phi, xy_plane) @ rotation_matrix(90 - theta, xz_plane) @ permutation)
+        else:
+            raise ValueError("Invalid 3D coordinate system")
+
+    def scale_factors(self, coordinate_system = cartesian):
+        if coordinate_system == cartesian:
+            return np.ones(3)
+        elif coordinate_system == cylindrical:
+            r = self.to_cylindrical()[1]
+            return np.array([1.0, r, 1.0])
+        elif coordinate_system == spherical:
+            _, r, theta, _ = self.to_spherical()
+            theta_rad = np.deg2rad(theta)
+            return np.array([1.0, r, r * np.sin(theta_rad)])
+        else:
+            raise ValueError("Invalid 3D coordinate system")
+
+
+
 
