@@ -48,23 +48,22 @@ def rotation_matrix(theta, active_axes = None):
     matrix[np.ix_(indices, indices)] = np.array([[c, -s],[s,  c]])
     return matrix
 
-def transformation_matrix(self, source_system = cartesian, target_system = cartesian):
-    source_basis = self.basis_matrix(source_system)
-    target_basis = self.basis_matrix(target_system)
+def transformation_matrix(source_basis, target_basis):
     return target_basis.T @ source_basis
 
 def transform_vector(vector, source_basis, target_basis):
     vector = np.asarray(vector, dtype = float)
-    matrix = transformation_matrix(source_basis, target_basis)
     if vector.shape != (3,):
         raise ValueError("Invalid vector shape")
+    matrix = transformation_matrix(source_basis, target_basis)
     return matrix @ vector
+
 
 def transform_tensor(tensor, source_basis, target_basis):
     tensor = np.asarray(tensor, dtype = float)
-    matrix = transformation_matrix(source_basis, target_basis)
     if tensor.shape != (3, 3):
         raise ValueError("Invalid tensor shape")
+    matrix = transformation_matrix(source_basis, target_basis)
     return matrix @ tensor @ matrix.T
 
 ########## /////----------2D coordinate system----------///// ##########
@@ -130,6 +129,15 @@ class Coordinate2D:
             return self.to_list()
         elif target_system == polar:
             return self.to_polar()
+        else:
+            raise ValueError("Invalid 2D coordinate system")
+
+    def basis_matrix(self, coordinate_system = cartesian):
+        if coordinate_system == cartesian:
+            return np.eye(3)
+        elif coordinate_system == polar:
+            theta = self.to_polar()[2]
+            return rotation_matrix(theta, self.active_axes)
         else:
             raise ValueError("Invalid 2D coordinate system")
 
@@ -235,12 +243,21 @@ class Coordinate3D:
             r = self.to_cylindrical()[1]
             return np.array([1.0, r, 1.0])
         elif coordinate_system == spherical:
-            _, r, theta, _ = self.to_spherical()
-            theta_rad = np.deg2rad(theta)
-            return np.array([1.0, r, r * np.sin(theta_rad)])
+            radial_distance = np.hypot(self.x, self.y)
+            r = np.hypot(radial_distance, self.z)
+            return np.array([1.0, r, radial_distance])
         else:
             raise ValueError("Invalid 3D coordinate system")
 
+########## /////----------Calculations----------///// ##########
+def jacobian_matrix(basis, scale_factors): 
+    return basis @ np.diag(scale_factors) # Only works for orthogonal coordinate systems
+
+def metric_tensor(jacobian):
+    return jacobian.T @ jacobian
+
+def volume_factor(jacobian):
+    return np.abs(np.linalg.det(jacobian))
 
 
 
