@@ -9,7 +9,7 @@ index_file = directory / "incompressible.txt"
 
 def load_material_index():
     materials = {}
-    with index_file.open("r", encoding="utf-8") as file:
+    with index_file.open("r", encoding = "utf-8") as file:
         for line in file:
             line = line.strip()
             if not line or line.startswith("#"):
@@ -171,3 +171,71 @@ def validate_material_phase(state, data):
     return "valid"
 
 ########## /////----------Property Evaluation----------///// ##########
+# Only used for CoolProp
+coolprop_properties = {
+    "density": "rhomass",
+    "isothermal_compressibility": "isothermal_compressibility",
+    "speed_of_sound": "speed_sound",
+    "dynamic_viscosity": "viscosity",
+    "specific_heat_capacity_p": "cpmass",
+    "specific_heat_capacity_v": "cvmass",
+    "thermal_conductivity": "conductivity",
+    "thermal_expansion_coefficient": "isobaric_expansion_coefficient",
+    "specific_internal_energy": "umass",
+    "specific_enthalpy": "hmass",
+    "specific_helmholtz_free_energy": "helmholtzmass",
+    "specific_gibbs_free_energy": "gibbsmass",
+    "specific_entropy": "smass",
+    "molar_mass": "molar_mass",
+    "compressibility_factor": "compressibility_factor"
+}
+
+def evaluate_direct_property(state, property_name, status):
+    if status != "valid":
+        return status
+    if property_name not in coolprop_properties:
+        return "undefined"
+    method = getattr(state, coolprop_properties[property_name], None)
+    if method is None:
+        return "undefined"
+    try:
+        value = method()
+    except (ValueError, NotImplementedError):
+        return "invalid"
+    return validate_numeric_value(value)
+
+# Need these so far
+derived_properties = {
+    "specific_volume": (("density",), lambda rho: 1 / rho),
+    "isentropic_compressibility": (("density", "speed_of_sound"),lambda rho, c: 1 / (rho * c**2)),
+    "isothermal_bulk_modulus": (("isothermal_compressibility",), lambda kappa: 1 / kappa),
+    "isentropic_bulk_modulus": (("density", "speed_of_sound"), lambda rho, c: rho * c**2),
+    "kinematic_viscosity": (("dynamic_viscosity", "density"), lambda mu, rho: mu / rho),
+    "thermal_diffusivity": (("thermal_conductivity", "density", "specific_heat_capacity_p"), lambda k, rho, cp: k / (rho * cp)),
+    "specific_heat_capacity_ratio": (("specific_heat_capacity_p", "specific_heat_capacity_v"), lambda cp, cv: cp / cv),
+    "thermal_effusivity": (("thermal_conductivity", "density", "specific_heat_capacity_p"), lambda k, rho, cp: np.sqrt(k * rho * cp)),
+    "specific_gas_constant": (("molar_mass",),  lambda M: 8.31446261815324 / M)
+}
+
+def evaluate_material_property(state, property_name, status):
+    if status != "valid":
+        return status
+    if not material_schema.is_registered_property(property_name):
+        return "invalid"
+    if property_name in coolprop_properties:
+        return evaluate_direct_property(state, property_name, status)
+    if property_name not in derived_properties:
+        return "undefined"
+    dependencies, function = derived_properties[property_name]
+    values = [evaluate_direct_property(state, name, status) for name in dependencies]
+    for error in ("invalid", "out_of_range", "undefined"):
+        if error in values:
+            return error
+    try:
+        with np.errstate(divide="raise", invalid="raise", over="raise"):
+            return validate_numeric_value(function(*values))
+    except (ArithmeticError, ValueError):
+        return "invalid"
+
+
+########## /////----------Phase Transition Properties----------///// ##########
