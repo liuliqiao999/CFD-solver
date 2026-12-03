@@ -1,0 +1,30 @@
+[material]
+name = saltwater
+phase = 1
+composition = 1
+rheology = 0
+
+[reference_state]
+temperature = 298.15
+pressure = 101325.0
+
+[components]
+solvent = H2O
+solute = NaCl
+
+[concentration]
+basis = mass_fraction
+minimum = 0.0
+maximum = 0.23
+
+[data_source]
+database = CoolProp
+backend = INCOMP
+fluid = MNA
+
+[validity]
+temperature_min = 173.15
+temperature_max = 313.15
+pressure_min = undefined
+pressure_max = undefined
+required_phase = liquid
