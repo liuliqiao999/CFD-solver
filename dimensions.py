@@ -18,7 +18,7 @@ def dimension_power(dim, exponent):
     return exponent * dim
 
 def dimension_equal(dim_a, dim_b):
-    return np.array_equal(dim_a, dim_b)
+    return np.allclose(dim_a, dim_b, rtol = 0.0, atol = 1e-12)
 
 
 ########## /////----------Derived dimensions----------///// ##########
