@@ -2,6 +2,7 @@ from pathlib import Path
 import configparser
 from .. import material_schema
 import numpy as np
+import CoolProp as CP
 
 directory = Path(__file__).resolve().parent
 index_file = directory / "incompressible.txt"
@@ -51,7 +52,6 @@ def parse_value(value):
         pass
     return value
 
-
 def extract_material_data(config):
     return {section: {key: parse_value(value) for key, value in config[section].items()} for section in config.sections()}
 
@@ -86,7 +86,9 @@ def validate_material_data(data):
 def validate_numeric_value(value, lower = -np.inf, upper = np.inf):
     if value == "undefined":
         return "undefined"
-    if type(value) not in (int, float):
+    if isinstance(value, (bool, np.bool_)):
+        return "invalid"
+    if not isinstance(value, (int, float, np.integer, np.floating)):
         return "invalid"
     if not np.isfinite(value):
         return "invalid"
@@ -103,3 +105,69 @@ def validate_bounds(lower, upper):
         return "invalid"
     return "valid"
 
+########## /////----------Material information----------///// ##########
+def create_material_state(data):
+    database = get_material_value(data, "data_source", "database")
+    backend = get_material_value(data, "data_source", "backend")
+    fluid = get_material_value(data, "data_source", "fluid")
+    if "invalid" in (database, backend, fluid):
+        return "invalid"
+    if "undefined" in (database, backend, fluid):
+        return "undefined"
+    if not all(isinstance(value, str) for value in (database, backend, fluid)):
+        return "invalid"
+    if database.lower() != "coolprop":
+        return "invalid"
+    try:
+        return CP.AbstractState(backend, fluid)
+    except (ValueError, TypeError):
+        return "invalid"
+
+
+def update_material_state(state, data, temperature, pressure):
+    if isinstance(state, str):
+        return state
+    temperature = validate_numeric_value(temperature, 0)
+    pressure = validate_numeric_value(pressure, 0)
+    if "invalid" in (temperature, pressure):
+        return "invalid"
+    if "undefined" in (temperature, pressure):
+        return "undefined"
+    if temperature == 0 or pressure == 0:
+        return "invalid"
+    for key, value in (("temperature", temperature), ("pressure", pressure)):
+        lower = get_material_value(data, "validity", key + "_min")
+        upper = get_material_value(data, "validity", key + "_max")
+        if "invalid" in (lower, upper):
+            return "invalid"
+        if lower != "undefined" and value < lower:
+            return "out_of_range"
+        if upper != "undefined" and value > upper:
+            return "out_of_range"
+    try:
+        state.update(CP.PT_INPUTS, pressure, temperature)
+    except ValueError:
+        return "invalid"
+    return validate_material_phase(state, data)
+
+# Only used for CoolProp
+coolprop_phases = {
+    "liquid": CP.iphase_liquid,
+    "gas": CP.iphase_gas,
+    "two_phase": CP.iphase_twophase,
+    "supercritical": CP.iphase_supercritical,
+    "supercritical_liquid": CP.iphase_supercritical_liquid,
+    "supercritical_gas": CP.iphase_supercritical_gas
+}
+
+def validate_material_phase(state, data):
+    required_phase = get_material_value(data, "validity", "required_phase")
+    if required_phase == "undefined":
+        return "undefined"
+    if required_phase not in coolprop_phases:
+        return "invalid"
+    if state.phase() != coolprop_phases[required_phase]:
+        return "out_of_range"
+    return "valid"
+
+########## /////----------Property Evaluation----------///// ##########
