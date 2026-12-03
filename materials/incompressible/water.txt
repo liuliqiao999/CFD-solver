@@ -1,0 +1,27 @@
+[material]
+name = water
+substance_id = H2O
+chemical_formula = H2O
+phase = 1
+composition = 0
+rheology = 0
+
+[reference_state]
+temperature = 298.15
+pressure = 101325.0
+
+[related_phases]
+solid = ice
+gas = steam
+
+[data_source]
+database = CoolProp
+backend = HEOS
+fluid = Water
+
+[validity]
+temperature_min = 273.15
+temperature_max = 473.15
+pressure_min = 10000.0
+pressure_max = 10000000.0
+required_phase = liquid
