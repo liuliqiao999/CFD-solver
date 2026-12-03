@@ -62,7 +62,7 @@ def validate_material_data(data):
         value = get_material_value(data, "material", key)
         if value == "undefined":
             continue
-        if type(value) is not int or value not in classification.values():
+        if (isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value not in classification.values()):
             data["material"][key] = "invalid"
     numeric_fields = {
         "reference_state": {"temperature": (0, np.inf), "pressure": (0, np.inf)},
@@ -237,31 +237,36 @@ coolprop_properties = {
     "triple_point_temperature": "Ttriple",
     "triple_point_pressure": "p_triple"
 }
+
 incomp_properties = {
     "density",
     "dynamic_viscosity",
     "specific_heat_capacity_p",
+    "specific_heat_capacity_v",
     "thermal_conductivity",
     "specific_internal_energy",
     "specific_enthalpy",
     "specific_entropy"
 }
 
-
 def evaluate_direct_property(state, property_name, status):
     if status != "valid":
         return status
     if property_name not in coolprop_properties:
         return "undefined"
+    if state.backend_name() == "IncompressibleBackend":
+        if property_name not in incomp_properties:
+            return "undefined"
     method = getattr(state, coolprop_properties[property_name], None)
     if not callable(method):
-        return "undefined" 
+        return "undefined"
     try:
         value = method()
     except NotImplementedError:
         return "undefined"
     except (ValueError, TypeError):
         return "invalid"
+    return validate_numeric_value(value)
 
 # Need these so far
 derived_properties = {
@@ -315,6 +320,8 @@ saturation_properties = {
 def update_saturation_state(state, quality, temperature = None, pressure = None):
     if isinstance(state, str):
         return state
+    if state.backend_name() == "IncompressibleBackend":
+        return "undefined"
     quality = validate_numeric_value(quality, 0, 1)
     if quality in ("invalid", "undefined"):
         return quality
@@ -345,6 +352,8 @@ def evaluate_saturation_property(state, property_name, status):
     if not material_schema.is_registered_property(property_name):
         return "invalid"
     if property_name not in saturation_properties:
+        return "undefined"
+    if state.backend_name() == "IncompressibleBackend":
         return "undefined"
     quality = state.Q()
     if property_name.startswith("saturated_liquid_") and not np.isclose(quality, 0, rtol=0, atol=1e-10):
@@ -378,7 +387,11 @@ def latent_heat_of_vaporisation(liquid_state, vapour_state, liquid_status, vapou
             return error
     if liquid_status != "valid" or vapour_status != "valid":
         return "invalid"
-    if liquid_state.backend_name() != vapour_state.backend_name():
+    liquid_backend = liquid_state.backend_name()
+    vapour_backend = vapour_state.backend_name()
+    if "IncompressibleBackend" in (liquid_backend, vapour_backend):
+        return "undefined"
+    if liquid_backend != vapour_backend:
         return "invalid"
     if liquid_state.fluid_names() != vapour_state.fluid_names():
         return "invalid"
