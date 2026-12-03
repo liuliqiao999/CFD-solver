@@ -3,6 +3,7 @@ import configparser
 from .. import material_schema
 import numpy as np
 import CoolProp as CP
+from scipy import constants as const
 
 directory = Path(__file__).resolve().parent
 index_file = directory / "incompressible.txt"
@@ -65,7 +66,8 @@ def validate_material_data(data):
             data["material"][key] = "invalid"
     numeric_fields = {
         "reference_state": {"temperature": (0, np.inf), "pressure": (0, np.inf)},
-        "validity": {"temperature_min": (0, np.inf), "temperature_max": (0, np.inf), "pressure_min": (0, np.inf), "pressure_max": (0, np.inf)}
+        "validity": {"temperature_min": (0, np.inf), "temperature_max": (0, np.inf), "pressure_min": (0, np.inf), "pressure_max": (0, np.inf)},
+        "concentration": {"minimum": (0, 1), "maximum": (0, 1)}
     }
     for section, fields in numeric_fields.items():
         for key, bounds in fields.items():
@@ -81,6 +83,11 @@ def validate_material_data(data):
         if status == "invalid":
             data["validity"][lower_key] = "invalid"
             data["validity"][upper_key] = "invalid"
+    lower = get_material_value(data, "concentration", "minimum")
+    upper = get_material_value(data, "concentration", "maximum")
+    if validate_bounds(lower, upper) == "invalid":
+        data["concentration"]["minimum"] = "invalid"
+        data["concentration"]["maximum"] = "invalid"
     return data
 
 def validate_numeric_value(value, lower = -np.inf, upper = np.inf):
@@ -123,8 +130,7 @@ def create_material_state(data):
     except (ValueError, TypeError):
         return "invalid"
 
-
-def update_material_state(state, data, temperature, pressure):
+def update_material_state(state, data, temperature, pressure, concentration = None):
     if isinstance(state, str):
         return state
     temperature = validate_numeric_value(temperature, 0)
@@ -144,9 +150,41 @@ def update_material_state(state, data, temperature, pressure):
             return "out_of_range"
         if upper != "undefined" and value > upper:
             return "out_of_range"
+    backend = get_material_value(data, "data_source", "backend")
+    composition = get_material_value(data, "material", "composition")
     try:
+        if backend == "INCOMP":
+            if composition == material_schema.composition["mixture"]:
+                if concentration is None:
+                    return "undefined"
+                concentration = validate_numeric_value(concentration, 0, 1)
+                if concentration in ("invalid", "undefined"):
+                    return concentration
+                basis = get_material_value(data, "concentration", "basis")
+                if basis == "undefined":
+                    return "undefined"
+                if basis != "mass_fraction":
+                    return "invalid"
+                lower = get_material_value(data, "concentration", "minimum")
+                upper = get_material_value(data, "concentration", "maximum")
+                if "invalid" in (lower, upper):
+                    return "invalid"
+                if lower != "undefined" and concentration < lower:
+                    return "out_of_range"
+                if upper != "undefined" and concentration > upper:
+                    return "out_of_range"
+                state.set_mass_fractions([concentration])
+            elif composition == material_schema.composition["pure"]:
+                if concentration is not None:
+                    return "invalid"
+            elif composition == "undefined":
+                return "undefined"
+            else:
+                return "invalid"
+        elif concentration is not None:
+            return "invalid"
         state.update(CP.PT_INPUTS, pressure, temperature)
-    except ValueError:
+    except (ValueError, NotImplementedError):
         return "invalid"
     return validate_material_phase(state, data)
 
@@ -166,6 +204,11 @@ def validate_material_phase(state, data):
         return "undefined"
     if required_phase not in coolprop_phases:
         return "invalid"
+    backend = get_material_value(data, "data_source", "backend")
+    if backend == "INCOMP":
+        if required_phase != "liquid":
+            return "out_of_range"
+        return "valid"
     if state.phase() != coolprop_phases[required_phase]:
         return "out_of_range"
     return "valid"
@@ -187,8 +230,23 @@ coolprop_properties = {
     "specific_gibbs_free_energy": "gibbsmass",
     "specific_entropy": "smass",
     "molar_mass": "molar_mass",
-    "compressibility_factor": "compressibility_factor"
+    "compressibility_factor": "compressibility_factor",
+    "critical_temperature": "T_critical",
+    "critical_pressure": "p_critical",
+    "critical_density": "rhomass_critical",
+    "triple_point_temperature": "Ttriple",
+    "triple_point_pressure": "p_triple"
 }
+incomp_properties = {
+    "density",
+    "dynamic_viscosity",
+    "specific_heat_capacity_p",
+    "thermal_conductivity",
+    "specific_internal_energy",
+    "specific_enthalpy",
+    "specific_entropy"
+}
+
 
 def evaluate_direct_property(state, property_name, status):
     if status != "valid":
@@ -196,13 +254,14 @@ def evaluate_direct_property(state, property_name, status):
     if property_name not in coolprop_properties:
         return "undefined"
     method = getattr(state, coolprop_properties[property_name], None)
-    if method is None:
-        return "undefined"
+    if not callable(method):
+        return "undefined" 
     try:
         value = method()
-    except (ValueError, NotImplementedError):
+    except NotImplementedError:
+        return "undefined"
+    except (ValueError, TypeError):
         return "invalid"
-    return validate_numeric_value(value)
 
 # Need these so far
 derived_properties = {
@@ -214,7 +273,9 @@ derived_properties = {
     "thermal_diffusivity": (("thermal_conductivity", "density", "specific_heat_capacity_p"), lambda k, rho, cp: k / (rho * cp)),
     "specific_heat_capacity_ratio": (("specific_heat_capacity_p", "specific_heat_capacity_v"), lambda cp, cv: cp / cv),
     "thermal_effusivity": (("thermal_conductivity", "density", "specific_heat_capacity_p"), lambda k, rho, cp: np.sqrt(k * rho * cp)),
-    "specific_gas_constant": (("molar_mass",),  lambda M: 8.31446261815324 / M)
+    "specific_gas_constant": (("molar_mass",), lambda M: const.R / M),
+    "critical_specific_volume": (("critical_density",), lambda rho_c: 1 / rho_c),
+    "critical_compressibility_factor": (("critical_pressure", "critical_density", "molar_mass", "critical_temperature"), lambda p_c, rho_c, M, T_c: p_c * M / (rho_c * const.R * T_c))
 }
 
 def evaluate_material_property(state, property_name, status):
@@ -239,3 +300,115 @@ def evaluate_material_property(state, property_name, status):
 
 
 ########## /////----------Phase Transition Properties----------///// ##########
+saturation_properties = {
+    "saturation_temperature": "T",
+    "saturation_pressure": "p",
+    "saturated_liquid_density": "rhomass",
+    "saturated_liquid_enthalpy": "hmass",
+    "saturated_liquid_entropy": "smass",
+    "saturated_vapour_density": "rhomass",
+    "saturated_vapour_enthalpy": "hmass",
+    "saturated_vapour_entropy": "smass",
+    "boiling_temperature": "T",
+}
+
+def update_saturation_state(state, quality, temperature = None, pressure = None):
+    if isinstance(state, str):
+        return state
+    quality = validate_numeric_value(quality, 0, 1)
+    if quality in ("invalid", "undefined"):
+        return quality
+    if (temperature is None) == (pressure is None):
+        return "invalid"
+    try:
+        if temperature is not None:
+            temperature = validate_numeric_value(temperature, 0)
+            if temperature in ("invalid", "undefined"):
+                return temperature
+            if temperature == 0:
+                return "invalid"
+            state.update(CP.QT_INPUTS, quality, temperature)
+        else:
+            pressure = validate_numeric_value(pressure, 0)
+            if pressure in ("invalid", "undefined"):
+                return pressure
+            if pressure == 0:
+                return "invalid"
+            state.update(CP.PQ_INPUTS, pressure, quality)
+    except ValueError:
+        return "invalid"
+    return "valid"
+
+def evaluate_saturation_property(state, property_name, status):
+    if status != "valid":
+        return status
+    if not material_schema.is_registered_property(property_name):
+        return "invalid"
+    if property_name not in saturation_properties:
+        return "undefined"
+    quality = state.Q()
+    if property_name.startswith("saturated_liquid_") and not np.isclose(quality, 0, rtol=0, atol=1e-10):
+        return "invalid"
+    if not 0 <= quality <= 1:
+        return "invalid"
+    if property_name.startswith("saturated_vapour_") and not np.isclose(quality, 1, rtol=0, atol=1e-10):
+        return "invalid"
+    method = getattr(state, saturation_properties[property_name], None)
+    if method is None:
+        return "undefined"
+    try:
+        return validate_numeric_value(method())
+    except (ValueError, NotImplementedError):
+        return "invalid"
+
+def latent_heat(enthalpy_initial, enthalpy_final):
+    for error in ("invalid", "out_of_range", "undefined"):
+        if error in (enthalpy_initial, enthalpy_final):
+            return error
+    enthalpy_initial = validate_numeric_value(enthalpy_initial)
+    enthalpy_final = validate_numeric_value(enthalpy_final)
+    for error in ("invalid", "undefined"):
+        if error in (enthalpy_initial, enthalpy_final):
+            return error
+    return validate_numeric_value(enthalpy_final - enthalpy_initial, 0)
+
+def latent_heat_of_vaporisation(liquid_state, vapour_state, liquid_status, vapour_status):
+    for error in ("invalid", "out_of_range", "undefined"):
+        if error in (liquid_status, vapour_status):
+            return error
+    if liquid_status != "valid" or vapour_status != "valid":
+        return "invalid"
+    if liquid_state.backend_name() != vapour_state.backend_name():
+        return "invalid"
+    if liquid_state.fluid_names() != vapour_state.fluid_names():
+        return "invalid"
+    if len(liquid_state.fluid_names()) != 1:
+        return "undefined"
+    if not np.isclose(liquid_state.T(), vapour_state.T()):
+        return "invalid"
+    if not np.isclose(liquid_state.p(), vapour_state.p()):
+        return "invalid"
+    h_l = evaluate_saturation_property(liquid_state, "saturated_liquid_enthalpy", liquid_status)
+    h_v = evaluate_saturation_property(vapour_state, "saturated_vapour_enthalpy", vapour_status)
+    for error in ("invalid", "out_of_range", "undefined"):
+        if error in (h_l, h_v):
+            return error
+    return latent_heat(h_l, h_v)
+
+def melting_temperature(state, pressure):
+    if isinstance(state, str):
+        return state
+    pressure = validate_numeric_value(pressure, 0)
+    if pressure in ("invalid", "undefined"):
+        return pressure
+    if pressure == 0:
+        return "invalid"
+    try:
+        if not state.has_melting_line():
+            return "undefined"
+        temperature = state.melting_line(CP.iT, CP.iP, pressure)
+        return validate_numeric_value(temperature, 0)
+    except (ValueError, NotImplementedError):
+        return "invalid"
+
+
