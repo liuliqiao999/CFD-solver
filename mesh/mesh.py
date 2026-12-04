@@ -70,11 +70,9 @@ class Mesh:
         # Functions
         self.validate_points()
         self.validate_cells()
-        self.validate_points()
-        self.validate_cells()
         self.build_face_connectivity()
 
-        def validate_points(self):
+    def validate_points(self):
             if self.points.ndim != 2:
                 raise ValueError("Points must be a two-dimensional array.")
             if self.points.shape[1] != self.dimension:
@@ -84,15 +82,14 @@ class Mesh:
             if not np.all(np.isfinite(self.points)):
                 raise ValueError("Point coordinates must be finite.")
 
-
-        def validate_cells(self):    # Cell Connectivity Validation
-            if self.n_cells == 0:
-                raise ValueError("Mesh contains no cells.")
-            if len(self.cell_types) != self.n_cells:
-                raise ValueError("Cell type count mismatch.")
-            for cell, cell_type in zip(self.cells, self.cell_types):
-                if cell_type not in cell_types[self.dimension]:
-                    raise ValueError("Invalid cell type.")
+    def validate_cells(self):    # Cell Connectivity Validation
+        if self.n_cells == 0:
+            raise ValueError("Mesh contains no cells.")
+        if len(self.cell_types) != self.n_cells:
+            raise ValueError("Cell type count mismatch.")
+        for cell, cell_type in zip(self.cells, self.cell_types):
+            if cell_type not in cell_types[self.dimension]:
+                raise ValueError("Invalid cell type.")
             if cell.ndim != 1:
                 raise ValueError("Invalid cell connectivity.")
             if not np.issubdtype(cell.dtype, np.integer):
@@ -108,7 +105,7 @@ class Mesh:
             elif len(cell) < self.dimension + 1:
                 raise ValueError("Insufficient cell vertices.")
 
-        def get_cell_faces(self, cell_index):
+    def get_cell_faces(self, cell_index):
             if not 0 <= cell_index < self.n_cells:
                 raise IndexError("Cell index out of range.")
             cell = self.cells[cell_index]
@@ -119,7 +116,7 @@ class Mesh:
                 raise NotImplementedError("Face connectivity not implemented.")
             return [tuple(cell[i] for i in face) for face in cell_face_connectivity[cell_type]]
 
-        def build_face_connectivity(self):
+    def build_face_connectivity(self):
             self.faces = []
             self.owner = []
             self.neighbour = []
@@ -147,11 +144,11 @@ class Mesh:
             self.neighbour = np.asarray(self.neighbour, dtype = int)
             self.n_faces = len(self.faces)
 
-def simplex_volume_centre(vertices): # available in 2D & 3D
+def simplex_volume_centre(vertices):
     vertices = np.asarray(vertices, dtype = float)
-    dimension = vertices.shape[1]
     if vertices.ndim != 2:
         raise ValueError("Invalid simplex vertex array.")
+    dimension = vertices.shape[1]
     if vertices.shape[0] != dimension + 1:
         raise ValueError("Invalid simplex vertex count.")
     matrix = (vertices[1:] - vertices[0]).T
