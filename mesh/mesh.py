@@ -22,6 +22,12 @@ cell_vertex_counts = {
 mesh_sources = ("generated", "imported")
 mesh_motions = ("static", "dynamic")
 mesh_refinements = ("fixed", "adaptive")
+cell_face_connectivity = {
+    "tetrahedron": ((0, 2, 1), (0, 1, 3),(1, 2, 3), (2, 0, 3)),
+    "hexahedron": ((0, 3, 2, 1),(4, 5, 6, 7),(0, 1, 5, 4),(1, 2, 6, 5), (2, 3, 7, 6),(3, 0, 4, 7)),
+    "prism": ((0, 2, 1),(3, 4, 5), (0, 1, 4, 3),(1, 2, 5, 4), (2, 0, 3, 5)),
+    "pyramid": ((0, 3, 2, 1), (0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4))
+}# Local Point Index
 
 
 ########## /////----------Configuration Validation----------///// ##########
@@ -60,8 +66,12 @@ class Mesh:
         self.n_points = len(self.points) 
         self.n_cells = len(self.cells)
 
+        # Functions
         self.validate_points()
         self.validate_cells()
+        self.validate_points()
+        self.validate_cells()
+        self.build_face_connectivity()
 
         def validate_points(self):
             if self.points.ndim != 2:
@@ -96,5 +106,45 @@ class Mesh:
                     raise ValueError("Invalid vertex count.")
             elif len(cell) < self.dimension + 1:
                 raise ValueError("Insufficient cell vertices.")
+
+        def get_cell_faces(self, cell_index):
+            if not 0 <= cell_index < self.n_cells:
+                raise IndexError("Cell index out of range.")
+            cell = self.cells[cell_index]
+            cell_type = self.cell_types[cell_index]
+            if self.dimension == 2:
+                return [(cell[i], cell[(i + 1) % len(cell)]) for i in range(len(cell))]
+            if cell_type not in cell_face_connectivity:
+                raise NotImplementedError("Face connectivity not implemented.")
+            return [tuple(cell[i] for i in face) for face in cell_face_connectivity[cell_type]]
+
+        def build_face_connectivity(self):
+            self.faces = []
+            self.owner = []
+            self.neighbour = []
+            self.cell_faces = []
+            face_map = {}
+            for cell_index in range(self.n_cells):
+                local_faces = self.get_cell_faces(cell_index)
+                face_indices = []
+                for face in local_faces: # Identify identical faces regardless of orientation
+                    key = tuple(sorted(face)) #(1,2)(2,1) same face
+                    if key not in face_map:
+                        face_index = len(self.faces) # Register a new global face
+                        face_map[key] = face_index
+                        self.faces.append(face) # Preserve the original vertex ordering
+                        self.owner.append(cell_index)  # The first cell is assigned as the owner
+                    # No neighbouring cell has been identified yet
+                        self.neighbour.append(-1)
+                    else:
+                        face_index = face_map[key]            # Retrieve the existing global face index
+                        if self.neighbour[face_index] != -1:  # A face cannot be shared by more than two cells
+                            raise ValueError("Face shared by more than two cells.")
+                        self.neighbour[face_index] = cell_index # The second cell is assigned as the neighbour
+                    face_indices.append(face_index)             # Store the global face index for the current cell
+                self.cell_faces.append(face_indices)
+            self.owner = np.asarray(self.owner, dtype = int)
+            self.neighbour = np.asarray(self.neighbour, dtype = int)
+            self.n_faces = len(self.faces)
 
 
