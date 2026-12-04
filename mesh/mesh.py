@@ -1,4 +1,5 @@
 import numpy as np
+import math #No factorial calculations in numpy
 
 ########## /////----------Mesh Configuration----------///// ##########
 mesh_dimensions = (2, 3)                       # 2D or 3D
@@ -134,8 +135,7 @@ class Mesh:
                         face_map[key] = face_index
                         self.faces.append(face) # Preserve the original vertex ordering
                         self.owner.append(cell_index)  # The first cell is assigned as the owner
-                    # No neighbouring cell has been identified yet
-                        self.neighbour.append(-1)
+                        self.neighbour.append(-1)# No neighbouring cell has been identified yet
                     else:
                         face_index = face_map[key]            # Retrieve the existing global face index
                         if self.neighbour[face_index] != -1:  # A face cannot be shared by more than two cells
@@ -146,5 +146,20 @@ class Mesh:
             self.owner = np.asarray(self.owner, dtype = int)
             self.neighbour = np.asarray(self.neighbour, dtype = int)
             self.n_faces = len(self.faces)
+
+def simplex_volume(vertices): # available in 2D & 3D
+    vertices = np.asarray(vertices, dtype = float)
+    dimension = vertices.shape[1]
+    if vertices.shape[0] != dimension + 1:
+        raise ValueError("Invalid simplex vertex count.")
+    matrix = (vertices[1:] - vertices[0]).T
+    return np.linalg.det(matrix) / math.factorial(dimension) # formula = det(A)/(n!) ; matrix A size: n by n
+
+def simplex_centre(vertices):
+    vertices = np.asarray(vertices, dtype = float)
+    dimension = vertices.shape[1]
+    if vertices.shape[0] != dimension + 1:
+        raise ValueError("Invalid simplex vertex count.")
+    return np.mean(vertices, axis = 0)
 
 
