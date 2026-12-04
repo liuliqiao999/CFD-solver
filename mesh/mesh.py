@@ -67,6 +67,7 @@ class Mesh:
 
         self.n_points = len(self.points)
         self.n_cells = len(self.cells)
+        self.boundary_patches = {}        # Initialise boundary patch storage
 
         # Validate mesh configuration for each unique cell type
         for cell_type in set(self.cell_types):
@@ -78,6 +79,9 @@ class Mesh:
 
         self.build_face_connectivity() # Construct mesh connectivity
         self.compute_cell_geometry()# Calculate cell volumes and geometric centroids
+        self.compute_face_geometry() # Calculate face geometry and outward normals
+        self.identify_boundary_faces()
+
 
     def validate_points(self):
             if self.points.ndim != 2:
@@ -196,6 +200,7 @@ class Mesh:
             weighted_centre = np.zeros(self.dimension)
             for simplex in simplices:
                 simplex_volume, simplex_centre = simplex_geometry(simplex)
+                # Signed simplex contributions must produce a positive cell measure
                 volume += simplex_volume # Accumulate signed volume
                 weighted_centre += simplex_volume * simplex_centre # Accumulate the first moment of volume
             if not np.isfinite(volume) or volume <= 0: # Validate total cell volume before division
@@ -215,9 +220,132 @@ class Mesh:
             return [vertices]
         # Decompose a 3D polygonal face into oriented triangles
         simplices = []
-        for i in range(1, len(vertices) - 1):
+        for i in range(1, len(vertices) - 1):        # Fan triangulation assumes a planar, convex face
             simplices.append(vertices[[0, i, i + 1]])
         return simplices
+
+    def compute_face_geometry(self):
+        # Preallocate memory for face geometry
+        self.face_areas = np.empty(self.n_faces)
+        self.face_centres = np.empty((self.n_faces, self.dimension))
+        self.face_area_vectors = np.empty((self.n_faces, self.dimension))
+        self.face_normals = np.empty((self.n_faces, self.dimension))
+        for face_index in range(self.n_faces):
+            simplices = self.decompose_face(face_index)
+            # Initialise accumulators
+            area = 0.0
+            weighted_centre = np.zeros(self.dimension)
+            area_vector = np.zeros(self.dimension)
+            for simplex in simplices:
+                simplex_area, simplex_centre = simplex_geometry(simplex)
+                # Accumulate scalar area and first moment of area
+                area += simplex_area
+                weighted_centre += simplex_area * simplex_centre
+                area_vector += simplex_area_vector(simplex) # Accumulate oriented area vectors
+            if not np.isfinite(area) or area <= 0: # Validate scalar area
+                raise ValueError(f"Invalid area in face {face_index}.")
+            # Validate the resultant area vector
+            magnitude = np.linalg.norm(area_vector)
+            if not np.isfinite(magnitude) or magnitude <= 0:
+                raise ValueError(f"Invalid area vector in face {face_index}.")
+            # Store face geometry, Face measure: edge length in 2D and surface area in 3D
+            self.face_areas[face_index] = area
+            self.face_centres[face_index] = weighted_centre / area
+            self.face_area_vectors[face_index] = area_vector
+            self.face_normals[face_index] = area_vector / magnitude
+
+    def get_cell_face_orientation(self, cell_index, face_index):
+        if not 0 <= cell_index < self.n_cells:
+            raise IndexError("Cell index out of range.")
+        if not 0 <= face_index < self.n_faces:
+            raise IndexError("Face index out of range.")
+        # Owner orientation
+        if self.owner[face_index] == cell_index:
+            return 1
+        # Neighbour orientation
+        if self.neighbour[face_index] == cell_index:
+            return -1
+        raise ValueError("Face does not belong to the specified cell.")
+
+    def get_cell_face_area_vector(self, cell_index, face_index):
+        orientation = self.get_cell_face_orientation(cell_index, face_index)
+        return orientation * self.face_area_vectors[face_index]
+
+    def get_cell_face_normal(self, cell_index, face_index):
+        orientation = self.get_cell_face_orientation(cell_index, face_index)
+        return orientation * self.face_normals[face_index]
+
+    def identify_boundary_faces(self):
+        self.internal_faces = np.flatnonzero(self.neighbour >= 0) # Internal faces are shared by two cells
+        self.boundary_faces = np.flatnonzero(self.neighbour == -1) # Boundary faces belong to only one cell
+        self.n_internal_faces = len(self.internal_faces)
+        self.n_boundary_faces = len(self.boundary_faces)
+
+    def add_boundary_patch(self, face_indices, name = None):
+        # Generate a unique default patch name, if user did not assign a patch name
+        if name is None:
+            index = 0
+            while f"patch_{index}" in self.boundary_patches:
+                index += 1
+            name = f"patch_{index}"
+        if not isinstance(name, str) or not name.strip(): # Validate patch name
+            raise ValueError("Invalid boundary patch name.")
+        name = name.strip()
+        if name in self.boundary_patches:
+            raise ValueError(f"Boundary patch '{name}' already exists.")
+        # Validate face indices
+        face_indices = np.asarray(face_indices)
+        if face_indices.ndim != 1 or len(face_indices) == 0:
+            raise ValueError("Invalid boundary patch face array.")
+        if not np.issubdtype(face_indices.dtype, np.integer):
+            raise ValueError("Face indices must be integers.")
+        if np.any(face_indices < 0) or np.any(face_indices >= self.n_faces):
+            raise ValueError("Face index out of range.")
+        if len(np.unique(face_indices)) != len(face_indices):
+            raise ValueError("Duplicate faces within boundary patch.")
+        if np.any(self.neighbour[face_indices] != -1): # Ensure all selected faces are boundary faces
+            raise ValueError("Boundary patch contains internal faces.")
+        for patch_name, patch_faces in self.boundary_patches.items(): # Prevent overlapping boundary patches
+            if np.intersect1d(face_indices, patch_faces).size > 0:
+                raise ValueError(f"Faces already assigned to boundary patch '{patch_name}'.")
+        self.boundary_patches[name] = face_indices.copy() # Register the boundary patch
+        return name
+
+    def get_unassigned_boundary_faces(self):
+        if not self.boundary_patches:
+            return self.boundary_faces.copy()
+        assigned_faces = np.concatenate(list(self.boundary_patches.values())) # Collect all assigned boundary faces
+        return np.setdiff1d(self.boundary_faces, assigned_faces) # Identify boundary faces without patch assignment
+
+    def remove_boundary_patch(self, name):
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Invalid boundary patch name.")
+        name = name.strip()
+        if name not in self.boundary_patches:
+            raise ValueError(f"Boundary patch '{name}' does not exist.")
+        del self.boundary_patches[name]
+
+    def rename_boundary_patch(self, old_name, new_name):
+        # Validate both patch names
+        if not isinstance(old_name, str) or not old_name.strip():
+            raise ValueError("Invalid existing boundary patch name.")
+        if not isinstance(new_name, str) or not new_name.strip():
+            raise ValueError("Invalid new boundary patch name.")
+        old_name = old_name.strip()
+        new_name = new_name.strip()
+        if old_name not in self.boundary_patches:
+            raise ValueError(f"Boundary patch '{old_name}' does not exist.")
+        if old_name == new_name:
+            return new_name
+        if new_name in self.boundary_patches:
+            raise ValueError(f"Boundary patch '{new_name}' already exists.")
+        self.boundary_patches[new_name] = self.boundary_patches.pop(old_name) # Rename the patch without modifying its face assignment
+        return new_name
+
+    def validate_boundary_patches(self):
+        unassigned_faces = self.get_unassigned_boundary_faces()
+        if unassigned_faces.size > 0:
+            raise ValueError(f"{unassigned_faces.size} boundary faces remain unassigned.")
 
 def simplex_geometry(vertices):
     vertices = np.asarray(vertices, dtype = float)
@@ -245,6 +373,24 @@ def simplex_geometry(vertices):
     centre = np.mean(vertices, axis = 0)
     return [measure, centre]
     
-
+def simplex_area_vector(vertices):
+    vertices = np.asarray(vertices, dtype = float)
+    # Face simplices are line segments in 2D and triangles in 3D
+    if vertices.ndim != 2:
+        raise ValueError("Invalid simplex vertex array.")
+    dimension = vertices.shape[1]
+    if vertices.shape[0] != dimension:
+        raise ValueError("Invalid face simplex vertex count.")
+    if dimension == 2:
+        # Rotate the edge vector clockwise by 90 degrees
+        edge = vertices[1] - vertices[0]
+        return np.array([edge[1], -edge[0]])
+    elif dimension == 3:
+        # Calculate the oriented triangular area vector
+        a = vertices[1] - vertices[0]
+        b = vertices[2] - vertices[0]
+        return 0.5 * np.cross(a, b)
+    else:
+        raise ValueError("Invalid spatial dimension.")
 
 
