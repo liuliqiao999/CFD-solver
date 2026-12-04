@@ -136,13 +136,15 @@ class Mesh:
             face_indices = []
             for face in local_faces:
                 # Identify identical faces regardless of orientation
-                key = tuple(sorted(face)) #(1,2)(2,1) same face
+                key = tuple(sorted(face))# （1,2)(2,1) same face
                 if key not in face_map:
-                    face_index = len(self.faces) # Register a new global face
+                    # Register a new global face
+                    face_index = len(self.faces)
                     face_map[key] = face_index
-                    self.faces.append(face) # Global face ordering follows the owner's local orientation
-                    self.owner.append(cell_index) # Assign the first cell as the owner
-                    self.neighbour.append(-1) # -1 indicates that no neighbour has been identified
+                    # Global face ordering follows the owner's local orientation
+                    self.faces.append(face)
+                    self.owner.append(cell_index)
+                    self.neighbour.append(-1)
                 else:
                     face_index = face_map[key]
                     # Prevent a cell from sharing a face with itself
@@ -151,8 +153,19 @@ class Mesh:
                     # Prevent non-manifold face connectivity
                     if self.neighbour[face_index] != -1:
                         raise ValueError("Face shared by more than two cells.")
-                    self.neighbour[face_index] = cell_index # Assign the second cell as the neighbour
-                face_indices.append(face_index) # Store the global face index for the current cell
+                    owner_face = self.faces[face_index]
+                    reversed_face = owner_face[::-1]
+                    # Validate opposite face orientations
+                    if self.dimension == 2:
+                        orientation_valid = face == reversed_face
+                    else:
+                        # Allow cyclic permutations of the reversed face
+                        orientation_valid = any(face == reversed_face[i:] + reversed_face[:i]for i in range(len(reversed_face)))
+                    if not orientation_valid:
+                        raise ValueError(f"Inconsistent orientation in face {face_index}.")
+                    # Assign the second cell as the neighbour
+                    self.neighbour[face_index] = cell_index
+                face_indices.append(face_index)
             self.cell_faces.append(face_indices)
         self.owner = np.asarray(self.owner, dtype = int)
         self.neighbour = np.asarray(self.neighbour, dtype = int)
@@ -182,7 +195,7 @@ class Mesh:
             volume = 0.0
             weighted_centre = np.zeros(self.dimension)
             for simplex in simplices:
-                simplex_volume, simplex_centre = simplex_volume_centre(simplex)
+                simplex_volume, simplex_centre = simplex_geometry(simplex)
                 volume += simplex_volume # Accumulate signed volume
                 weighted_centre += simplex_volume * simplex_centre # Accumulate the first moment of volume
             if not np.isfinite(volume) or volume <= 0: # Validate total cell volume before division
@@ -194,26 +207,43 @@ class Mesh:
     def decompose_face(self, face_index):
         if not 0 <= face_index < self.n_faces:
             raise IndexError("Face index out of range.")
+        # Preserve global face ordering and owner orientation
+        # The neighbour uses the opposite orientation
         vertices = self.points[list(self.faces[face_index])]
-        if self.dimension == 2: # A 2D face is already a line simplex
+        # A 2D face is already a line simplex
+        if self.dimension == 2:
             return [vertices]
-        simplices = [] # Decompose a 3D polygonal face into triangles
+        # Decompose a 3D polygonal face into oriented triangles
+        simplices = []
         for i in range(1, len(vertices) - 1):
             simplices.append(vertices[[0, i, i + 1]])
         return simplices
-        
 
-def simplex_volume_centre(vertices):
+def simplex_geometry(vertices):
     vertices = np.asarray(vertices, dtype = float)
     if vertices.ndim != 2:
         raise ValueError("Invalid simplex vertex array.")
+    if not np.all(np.isfinite(vertices)):
+        raise ValueError("Simplex coordinates must be finite.")
     dimension = vertices.shape[1]
-    if vertices.shape[0] != dimension + 1:
-        raise ValueError("Invalid simplex vertex count.")
+    simplex_dimension = vertices.shape[0] - 1
+    # Validate intrinsic and embedding dimensions
+    if not 1 <= simplex_dimension <= dimension:
+        raise ValueError("Invalid simplex dimension.")
+    # Construct the simplex edge matrix
     matrix = (vertices[1:] - vertices[0]).T
-    volume = np.linalg.det(matrix) / math.factorial(dimension)
+    if simplex_dimension == dimension:
+        determinant = np.linalg.det(matrix) # Full-dimensional simplex: preserve signed measure
+    else:
+        # Embedded simplex: calculate unsigned measure using SVD
+        singular_values = np.linalg.svd(matrix, compute_uv = False)
+        determinant = np.prod(singular_values)
+    measure = determinant / math.factorial(simplex_dimension)
+    if not np.isfinite(measure):
+        raise ValueError("Invalid simplex measure.")
+    # Calculate the geometric centroid
     centre = np.mean(vertices, axis = 0)
-    return [volume, centre]
+    return [measure, centre]
     
 
 
