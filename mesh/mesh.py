@@ -64,13 +64,20 @@ class Mesh:
         self.source = source
         self.motion = motion
         self.refinement = refinement
-        self.n_points = len(self.points) 
+
+        self.n_points = len(self.points)
         self.n_cells = len(self.cells)
 
-        # Functions
+        # Validate mesh configuration for each unique cell type
+        for cell_type in set(self.cell_types):
+            validate_mesh_configuration(self.dimension, self.topology, self.spacing, self.geometry, cell_type, self.source, self.motion, self.refinement)
+
+        # Validate mesh data
         self.validate_points()
         self.validate_cells()
-        self.build_face_connectivity()
+
+        self.build_face_connectivity() # Construct mesh connectivity
+        self.compute_cell_geometry()# Calculate cell volumes and geometric centroids
 
     def validate_points(self):
             if self.points.ndim != 2:
@@ -106,43 +113,95 @@ class Mesh:
                 raise ValueError("Insufficient cell vertices.")
 
     def get_cell_faces(self, cell_index):
-            if not 0 <= cell_index < self.n_cells:
-                raise IndexError("Cell index out of range.")
-            cell = self.cells[cell_index]
-            cell_type = self.cell_types[cell_index]
-            if self.dimension == 2:
-                return [(cell[i], cell[(i + 1) % len(cell)]) for i in range(len(cell))]
-            if cell_type not in cell_face_connectivity:
-                raise NotImplementedError("Face connectivity not implemented.")
-            return [tuple(cell[i] for i in face) for face in cell_face_connectivity[cell_type]]
+        if not 0 <= cell_index < self.n_cells:
+            raise IndexError("Cell index out of range.")
+        cell = self.cells[cell_index]
+        cell_type = self.cell_types[cell_index]
+        # Return cell-local face ordering, not global face ordering
+        # Local faces must follow the outward orientation convention
+        if self.dimension == 2:
+            return [(cell[i], cell[(i + 1) % len(cell)]) for i in range(len(cell))]
+        if cell_type not in cell_face_connectivity:
+            raise NotImplementedError(f"Face connectivity not implemented for {cell_type}.")
+        return [tuple(cell[i] for i in face)for face in cell_face_connectivity[cell_type]]
 
     def build_face_connectivity(self):
-            self.faces = []
-            self.owner = []
-            self.neighbour = []
-            self.cell_faces = []
-            face_map = {}
-            for cell_index in range(self.n_cells):
-                local_faces = self.get_cell_faces(cell_index)
-                face_indices = []
-                for face in local_faces: # Identify identical faces regardless of orientation
-                    key = tuple(sorted(face)) #(1,2)(2,1) same face
-                    if key not in face_map:
-                        face_index = len(self.faces) # Register a new global face
-                        face_map[key] = face_index
-                        self.faces.append(face) # Preserve the original vertex ordering
-                        self.owner.append(cell_index)  # The first cell is assigned as the owner
-                        self.neighbour.append(-1)# No neighbouring cell has been identified yet
-                    else:
-                        face_index = face_map[key]            # Retrieve the existing global face index
-                        if self.neighbour[face_index] != -1:  # A face cannot be shared by more than two cells
-                            raise ValueError("Face shared by more than two cells.")
-                        self.neighbour[face_index] = cell_index # The second cell is assigned as the neighbour
-                    face_indices.append(face_index)             # Store the global face index for the current cell
-                self.cell_faces.append(face_indices)
-            self.owner = np.asarray(self.owner, dtype = int)
-            self.neighbour = np.asarray(self.neighbour, dtype = int)
-            self.n_faces = len(self.faces)
+        self.faces = []
+        self.owner = []
+        self.neighbour = []
+        self.cell_faces = []
+        face_map = {}
+        for cell_index in range(self.n_cells):
+            local_faces = self.get_cell_faces(cell_index)
+            face_indices = []
+            for face in local_faces:
+                # Identify identical faces regardless of orientation
+                key = tuple(sorted(face)) #(1,2)(2,1) same face
+                if key not in face_map:
+                    face_index = len(self.faces) # Register a new global face
+                    face_map[key] = face_index
+                    self.faces.append(face) # Global face ordering follows the owner's local orientation
+                    self.owner.append(cell_index) # Assign the first cell as the owner
+                    self.neighbour.append(-1) # -1 indicates that no neighbour has been identified
+                else:
+                    face_index = face_map[key]
+                    # Prevent a cell from sharing a face with itself
+                    if self.owner[face_index] == cell_index:
+                        raise ValueError("Duplicate face within the same cell.")
+                    # Prevent non-manifold face connectivity
+                    if self.neighbour[face_index] != -1:
+                        raise ValueError("Face shared by more than two cells.")
+                    self.neighbour[face_index] = cell_index # Assign the second cell as the neighbour
+                face_indices.append(face_index) # Store the global face index for the current cell
+            self.cell_faces.append(face_indices)
+        self.owner = np.asarray(self.owner, dtype = int)
+        self.neighbour = np.asarray(self.neighbour, dtype = int)
+        self.n_faces = len(self.faces)
+
+    def decompose_cell(self, cell_index):
+        faces = self.get_cell_faces(cell_index)
+        vertices = self.points[self.cells[cell_index]]
+        reference = np.mean(vertices, axis = 0)
+        simplices = []
+        for face in faces:
+            face_vertices = self.points[list(face)]
+            if self.dimension == 2:
+                simplices.append(np.vstack((reference, face_vertices)))
+            elif self.dimension == 3:
+                for i in range(1, len(face_vertices) - 1):
+                    simplices.append(np.vstack((reference, face_vertices[0], face_vertices[i], face_vertices[i + 1])))
+        return simplices
+
+    def compute_cell_geometry(self):
+        # Preallocate memory for cell volumes and centre coordinates
+        self.cell_volumes = np.empty(self.n_cells)
+        self.cell_centres = np.empty((self.n_cells, self.dimension))
+        for cell_index in range(self.n_cells):
+            simplices = self.decompose_cell(cell_index)
+            # Initialise accumulators
+            volume = 0.0
+            weighted_centre = np.zeros(self.dimension)
+            for simplex in simplices:
+                simplex_volume, simplex_centre = simplex_volume_centre(simplex)
+                volume += simplex_volume # Accumulate signed volume
+                weighted_centre += simplex_volume * simplex_centre # Accumulate the first moment of volume
+            if not np.isfinite(volume) or volume <= 0: # Validate total cell volume before division
+                raise ValueError(f"Invalid volume in cell {cell_index}.")
+            # Store cell volume and volume-weighted centroid
+            self.cell_volumes[cell_index] = volume
+            self.cell_centres[cell_index] = weighted_centre / volume
+
+    def decompose_face(self, face_index):
+        if not 0 <= face_index < self.n_faces:
+            raise IndexError("Face index out of range.")
+        vertices = self.points[list(self.faces[face_index])]
+        if self.dimension == 2: # A 2D face is already a line simplex
+            return [vertices]
+        simplices = [] # Decompose a 3D polygonal face into triangles
+        for i in range(1, len(vertices) - 1):
+            simplices.append(vertices[[0, i, i + 1]])
+        return simplices
+        
 
 def simplex_volume_centre(vertices):
     vertices = np.asarray(vertices, dtype = float)
