@@ -147,19 +147,18 @@ class Mesh:
             self.neighbour = np.asarray(self.neighbour, dtype = int)
             self.n_faces = len(self.faces)
 
-def simplex_volume(vertices): # available in 2D & 3D
+def simplex_volume_centre(vertices): # available in 2D & 3D
     vertices = np.asarray(vertices, dtype = float)
     dimension = vertices.shape[1]
+    if vertices.ndim != 2:
+        raise ValueError("Invalid simplex vertex array.")
     if vertices.shape[0] != dimension + 1:
         raise ValueError("Invalid simplex vertex count.")
     matrix = (vertices[1:] - vertices[0]).T
-    return np.linalg.det(matrix) / math.factorial(dimension) # formula = det(A)/(n!) ; matrix A size: n by n
+    volume = np.linalg.det(matrix) / math.factorial(dimension)
+    centre = np.mean(vertices, axis = 0)
+    return [volume, centre]
+    
 
-def simplex_centre(vertices):
-    vertices = np.asarray(vertices, dtype = float)
-    dimension = vertices.shape[1]
-    if vertices.shape[0] != dimension + 1:
-        raise ValueError("Invalid simplex vertex count.")
-    return np.mean(vertices, axis = 0)
 
 
