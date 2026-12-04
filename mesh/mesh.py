@@ -1,7 +1,7 @@
 import numpy as np
 
 ########## /////----------Mesh Configuration----------///// ##########
-mesh_dimensions = (2, 3)
+mesh_dimensions = (2, 3)                       # 2D or 3D
 mesh_topologies = ("structured", "unstructured")
 mesh_spacings = ("uniform", "non_uniform")
 mesh_geometries = ("cartesian", "curvilinear")
@@ -18,7 +18,7 @@ cell_vertex_counts = {
     "prism": 6,
     "pyramid": 5,
     "polyhedron": None
-} # None means varying
+} # None means varying, it can be any int
 mesh_sources = ("generated", "imported")
 mesh_motions = ("static", "dynamic")
 mesh_refinements = ("fixed", "adaptive")
@@ -57,7 +57,7 @@ class Mesh:
         self.source = source
         self.motion = motion
         self.refinement = refinement
-        self.n_points = len(self.points)
+        self.n_points = len(self.points) 
         self.n_cells = len(self.cells)
 
         self.validate_points()
