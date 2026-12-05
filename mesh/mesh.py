@@ -81,6 +81,9 @@ class Mesh:
         self.compute_cell_geometry()# Calculate cell volumes and geometric centroids
         self.compute_face_geometry() # Calculate face geometry and outward normals
         self.identify_boundary_faces()
+        self.validate_cell_closure()
+        self.validate_face_planarity()
+        self.validate_face_convexity()
 
 
     def validate_points(self):
@@ -346,6 +349,79 @@ class Mesh:
         unassigned_faces = self.get_unassigned_boundary_faces()
         if unassigned_faces.size > 0:
             raise ValueError(f"{unassigned_faces.size} boundary faces remain unassigned.")
+
+    def compute_cell_closure(self): # cell closure: sum of outward area vector  = 0
+        self.cell_closure_errors = np.empty(self.n_cells)
+        for cell_index in range(self.n_cells):
+            area_vector_sum = np.zeros(self.dimension)
+            total_area = 0.0
+            for face_index in self.cell_faces[cell_index]:
+                # Accumulate outward face area vectors
+                area_vector_sum += self.get_cell_face_area_vector(cell_index, face_index)
+                total_area += self.face_areas[face_index]
+            # Normalise by the total face area to obtain a dimensionless, scale-independent closure error for both 2D and 3D cells
+            self.cell_closure_errors[cell_index] = (np.linalg.norm(area_vector_sum) / total_area) 
+
+    def validate_cell_closure(self, tolerance = 1e-10):
+        if not np.isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Invalid cell closure tolerance.")
+        self.compute_cell_closure()
+        invalid_cells = np.flatnonzero(~np.isfinite(self.cell_closure_errors) | (self.cell_closure_errors > tolerance))
+        if invalid_cells.size > 0:
+            raise ValueError(f"Cell closure validation failed for "f"{invalid_cells.size} cells.")
+
+    def compute_face_planarity(self):
+        self.face_planarity_errors = np.zeros(self.n_faces)
+        if self.dimension == 2: # Faces in 2D are line segments and are inherently planar
+            return
+        for face_index in range(self.n_faces):
+            vertices = self.points[list(self.faces[face_index])]
+            if len(vertices) == 3: # Triangular faces are inherently planar
+                continue
+            centre = self.face_centres[face_index]
+            normal = self.face_normals[face_index]
+            # Calculate perpendicular distances to the reference plane
+            distances = np.abs((vertices - centre) @ normal)
+            # Normalise by the characteristic face length to obtain a dimensionless, scale-independent planarity error
+            characteristic_length = np.sqrt(self.face_areas[face_index])
+            self.face_planarity_errors[face_index] = (np.max(distances) / characteristic_length)
+
+    def validate_face_planarity(self, tolerance = 1e-10):
+        if not np.isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Invalid face planarity tolerance.")
+        self.compute_face_planarity()
+        invalid_faces = np.flatnonzero(~np.isfinite(self.face_planarity_errors) | (self.face_planarity_errors > tolerance))
+        if invalid_faces.size > 0:
+            raise ValueError(f"Face planarity validation failed for "f"{invalid_faces.size} faces.")
+
+    def compute_face_convexity(self):
+        self.face_convexity_errors = np.zeros(self.n_faces)
+        if self.dimension == 2: # Faces in 2D are line segments and are inherently convex
+            return
+        for face_index in range(self.n_faces):
+            vertices = self.points[list(self.faces[face_index])]
+            if len(vertices) == 3: # Non-degenerate triangular faces are inherently convex
+                continue
+            normal = self.face_normals[face_index]
+            # Construct consecutive edge vectors
+            edges = np.roll(vertices, -1, axis = 0) - vertices
+            next_edges = np.roll(edges, -1, axis = 0)
+            edge_lengths = np.linalg.norm(edges, axis = 1)
+            next_edge_lengths = np.roll(edge_lengths, -1)
+            if np.any(edge_lengths <= 0):
+                raise ValueError(f"Degenerate edge in face {face_index}.")
+            # Calculate signed turning measures relative to the face normal
+            cross_products = np.cross(edges, next_edges)
+            turning_measures = ((cross_products @ normal) /(edge_lengths * next_edge_lengths)) # Normalise by the product of adjacent edge lengths to obtain dimensionless, scale-independent turning measures
+            self.face_convexity_errors[face_index] = max(0.0, -np.min(turning_measures)) # Negative turning measures indicate concavity
+
+    def validate_face_convexity(self, tolerance = 1e-10):
+        if not np.isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("Invalid face convexity tolerance.")
+        self.compute_face_convexity()
+        invalid_faces = np.flatnonzero( ~np.isfinite(self.face_convexity_errors) | (self.face_convexity_errors > tolerance))
+        if invalid_faces.size > 0:
+            raise ValueError(f"Face convexity validation failed for "f"{invalid_faces.size} faces.")
 
 def simplex_geometry(vertices):
     vertices = np.asarray(vertices, dtype = float)
