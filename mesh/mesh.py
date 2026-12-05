@@ -590,6 +590,8 @@ def simplex_area_vector(vertices):
 
 def compute_characteristic_length(vertices):
     vertices = np.asarray(vertices, dtype = float)
+    if not np.all(np.isfinite(vertices)):
+        raise ValueError("Vertex coordinates must be finite.")
     # Calculate pairwise displacement vectors between vertices
     displacements = vertices[:, None, :] - vertices[None, :, :]
     # Use the maximum vertex separation as the characteristic length
