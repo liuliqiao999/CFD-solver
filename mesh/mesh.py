@@ -2,6 +2,29 @@ import numpy as np
 import math #No factorial calculations in numpy
 from . import _mesh_backend
 
+mesh_quality_metrics = {
+    "cell_closure": {"attribute": "cell_closure_errors", "entity": "cell", "criterion": "maximum"},
+    "face_planarity": {"attribute": "face_planarity_errors", "entity": "face", "criterion": "maximum"},
+    "face_convexity": {"attribute": "face_convexity_errors", "entity": "face", "criterion": "maximum" },
+    "cell_degeneracy": {"attribute": "cell_degeneracy_ratios", "entity": "cell", "criterion": "minimum"},
+    "face_degeneracy": {"attribute": "face_degeneracy_ratios", "entity": "face", "criterion": "minimum"},
+    "cell_aspect_ratio": {"attribute": "cell_aspect_ratios", "entity": "cell", "criterion": "maximum"},
+    "face_non_orthogonality": {"attribute": "face_non_orthogonality_angles", "entity": "face", "criterion": "maximum"},
+    "face_skewness": {"attribute": "face_skewness", "entity": "face", "criterion": "maximum"},
+    "cell_compactness": {"attribute": "cell_compactness", "entity": "cell", "criterion": "minimum"}
+}
+mesh_quality_thresholds = {
+    "cell_closure": 1e-10,
+    "face_planarity": 1e-10,
+    "face_convexity": 1e-10,
+    "cell_degeneracy": 1e-12,
+    "face_degeneracy": 1e-12,
+    "cell_aspect_ratio": 20.0,
+    "face_non_orthogonality": 65.0,
+    "face_skewness": 0.5,
+    "cell_compactness": None
+}
+
 ########## /////----------Mesh Configuration----------///// ##########
 mesh_dimensions = (2, 3)                       # 2D or 3D
 mesh_topologies = ("structured", "unstructured")
@@ -66,7 +89,7 @@ class Mesh:
         self.motion = motion
         self.refinement = refinement
 
-        self.n_points = len(self.points)
+        self.n_points = self.points.shape[0] if self.points.ndim > 0 else 0
         self.n_cells = len(self.cells)
         self.boundary_patches = {}        # Initialise boundary patch storage
 
@@ -90,14 +113,14 @@ class Mesh:
 
 
     def validate_points(self):
-            if self.points.ndim != 2:
-                raise ValueError("Points must be a two-dimensional array.")
-            if self.points.shape[1] != self.dimension:
-                raise ValueError("Point dimension mismatch.")
-            if self.n_points == 0:
-                raise ValueError("Mesh contains no points.")
-            if not np.all(np.isfinite(self.points)):
-                raise ValueError("Point coordinates must be finite.")
+        if self.points.ndim != 2:
+            raise ValueError("Points must be a two-dimensional array.")
+        if self.points.shape[1] != self.dimension:
+            raise ValueError("Point dimension mismatch.")
+        if self.n_points == 0:
+            raise ValueError("Mesh contains no points.")
+        if not np.all(np.isfinite(self.points)):
+            raise ValueError("Point coordinates must be finite.")
 
     def validate_cells(self):    # Cell Connectivity Validation
         if self.n_cells == 0:
@@ -369,14 +392,14 @@ class Mesh:
             raise ValueError("Invalid cell closure tolerance.")
         invalid_cells = np.flatnonzero(~np.isfinite(self.cell_closure_errors) | (self.cell_closure_errors > tolerance))
         if invalid_cells.size > 0:
-            raise ValueError(f"Cell closure validation failed for "f"{invalid_cells.size} cells.")
+            raise ValueError(f"Cell closure validation failed for {invalid_cells.size} cells.")
 
     def validate_face_planarity(self, tolerance = 1e-10):
         if not np.isfinite(tolerance) or tolerance <= 0:
             raise ValueError("Invalid face planarity tolerance.")
         invalid_faces = np.flatnonzero(~np.isfinite(self.face_planarity_errors)| (self.face_planarity_errors > tolerance))
         if invalid_faces.size > 0:
-            raise ValueError(f"Face planarity validation failed for "f"{invalid_faces.size} faces.")
+            raise ValueError(f"Face planarity validation failed for {invalid_faces.size} faces.")
 
     def compute_face_shape_quality(self):
         self.face_planarity_errors = np.zeros(self.n_faces)
@@ -418,9 +441,8 @@ class Mesh:
         if not np.isfinite(tolerance) or tolerance <= 0:
             raise ValueError("Invalid face convexity tolerance.")
         invalid_faces = np.flatnonzero(~np.isfinite(self.face_convexity_errors) | (self.face_convexity_errors > tolerance))
-
         if invalid_faces.size > 0:
-            raise ValueError(f"Face convexity validation failed for "f"{invalid_faces.size} faces.")
+            raise ValueError(f"Face convexity validation failed for {invalid_faces.size} faces.")
 
     def compute_geometric_degeneracy(self):
         self.cell_degeneracy_ratios = np.empty(self.n_cells)
@@ -439,11 +461,10 @@ class Mesh:
     def validate_geometric_degeneracy(self, tolerance = 1e-12):
         if not np.isfinite(tolerance) or tolerance <= 0:
             raise ValueError("Invalid geometric degeneracy tolerance.")
-        self.compute_geometric_degeneracy()
         invalid_cells = np.flatnonzero(~np.isfinite(self.cell_degeneracy_ratios) | (self.cell_degeneracy_ratios <= tolerance))
         invalid_faces = np.flatnonzero(~np.isfinite(self.face_degeneracy_ratios) |(self.face_degeneracy_ratios <= tolerance))
         if invalid_cells.size > 0 or invalid_faces.size > 0:
-            raise ValueError(f"Geometric degeneracy detected in "f"{invalid_cells.size} cells and "f"{invalid_faces.size} faces.")
+            raise ValueError(f"Geometric degeneracy detected in {invalid_cells.size} cells and {invalid_faces.size} faces.")
 
     def get_cell_edges(self, cell_index):
         faces = self.get_cell_faces(cell_index)
@@ -470,6 +491,55 @@ class Mesh:
 
     def compute_face_quality(self):
         (self.face_non_orthogonality_angles, self.face_skewness) = _mesh_backend.compute_face_quality(self.cell_centres, self.face_centres, self.face_normals, self.owner, self.neighbour)
+
+    def compute_mesh_quality(self):
+        # Compute quality metrics not evaluated during mesh initialisation
+        self.compute_geometric_degeneracy()
+        self.compute_cell_aspect_ratio()
+        self.compute_face_quality()
+
+    def assess_mesh_quality(self, thresholds = None):
+        configured_thresholds = configure_mesh_quality_thresholds(thresholds)
+        # Compute the remaining mesh quality metrics
+        self.compute_mesh_quality()
+        assessment = {"cell": {},"face": {}}
+        # Store unique problematic entities across all quality metrics
+        problematic_cells = np.zeros(self.n_cells, dtype = bool)
+        problematic_faces = np.zeros(self.n_faces, dtype = bool)
+        for metric, configuration in mesh_quality_metrics.items():
+            attribute = configuration["attribute"]
+            entity = configuration["entity"]
+            criterion = configuration["criterion"]
+            values = getattr(self, attribute)
+            threshold = configured_thresholds[metric]
+            # Validate metric array dimensions and entity count
+            expected_count = self.n_cells if entity == "cell" else self.n_faces
+            if values.shape != (expected_count,):
+                raise ValueError(f"Invalid quality metric array: {metric}.")
+            # Evaluate individual quality metrics
+            result = evaluate_quality_metric(values, criterion, threshold)
+            assessment[entity][metric] = result
+            # Combine problematic indices without double counting
+            indices = result["problematic_indices"]
+            if entity == "cell":
+                problematic_cells[indices] = True
+            else:
+                problematic_faces[indices] = True
+        cell_indices = np.flatnonzero(problematic_cells)
+        face_indices = np.flatnonzero(problematic_faces)
+        # Generate the overall assessment summary
+        assessment["summary"] = {
+            "n_cells": self.n_cells,
+            "n_faces": self.n_faces,
+            "n_problematic_cells": cell_indices.size,
+            "n_problematic_faces": face_indices.size,
+            "problematic_cell_indices": cell_indices,
+            "problematic_face_indices": face_indices,
+            "cell_failure_ratio": cell_indices.size / self.n_cells,
+            "face_failure_ratio": face_indices.size / self.n_faces,
+            "passed": cell_indices.size == 0 and face_indices.size == 0
+        }
+        return assessment
 
 def simplex_geometry(vertices):
     vertices = np.asarray(vertices, dtype = float)
@@ -529,3 +599,76 @@ def compute_characteristic_length(vertices):
     if (not np.isfinite(characteristic_length) or characteristic_length <= 0):
         raise ValueError("Invalid characteristic length.")
     return characteristic_length
+
+def configure_mesh_quality_thresholds(thresholds = None):
+    configured_thresholds = mesh_quality_thresholds.copy() # Preserve the default configuration
+    if thresholds is None:
+        return configured_thresholds
+    if not isinstance(thresholds, dict):
+        raise TypeError("Mesh quality thresholds must be a dictionary.")
+    for metric, threshold in thresholds.items():
+        if metric not in mesh_quality_metrics:
+            raise ValueError(f"Unknown mesh quality metric: {metric}.")
+        # None disables threshold comparison for the selected metric
+        if threshold is not None:
+            if (isinstance(threshold, (bool, np.bool_)) or (not isinstance(threshold, (int, float, np.integer, np.floating))) or (not np.isfinite(threshold)) or threshold < 0 ):
+                raise ValueError(f"Invalid threshold for {metric}.")
+        configured_thresholds[metric] = threshold
+    return configured_thresholds
+
+def evaluate_quality_metric(values, criterion, threshold = None):
+    values = np.asarray(values, dtype = float)
+    if values.ndim != 1:
+        raise ValueError("Quality metric values must be one-dimensional.")
+    if criterion not in ("maximum", "minimum"):
+        raise ValueError("Invalid quality evaluation criterion.")
+    # Separate finite and non-finite metric values
+    finite_mask = np.isfinite(values)
+    finite_values = values[finite_mask]
+    non_finite_indices = np.flatnonzero(~finite_mask)
+    # Calculate statistics using finite values only
+    statistics = {
+        "count": values.size,
+        "finite_count": finite_values.size,
+        "minimum": None,
+        "maximum": None,
+        "mean": None,
+        "standard_deviation": None,
+        "percentile_5": None,
+        "median": None,
+        "percentile_95": None
+    }
+    if finite_values.size > 0:
+        percentiles = np.percentile(finite_values, [5, 50, 95])
+        statistics.update({
+            "minimum": float(np.min(finite_values)),
+            "maximum": float(np.max(finite_values)),
+            "mean": float(np.mean(finite_values)),
+            "standard_deviation": float(np.std(finite_values)),
+            "percentile_5": float(percentiles[0]),
+            "median": float(percentiles[1]),
+            "percentile_95": float(percentiles[2])
+        })
+    # Evaluate finite values against the selected threshold
+    failed_mask = np.zeros(values.size, dtype = bool)
+    if threshold is not None:
+        if criterion == "maximum":
+            failed_mask = finite_mask & (values > threshold)
+        else:
+            failed_mask = finite_mask & (values < threshold)
+    failed_indices = np.flatnonzero(failed_mask)
+    # Include non-finite values in the overall problematic indices
+    problematic_indices = np.flatnonzero(failed_mask | ~finite_mask)
+    # Normalise the problematic count by the total number of entities to obtain a mesh-size-independent failure ratio
+    failure_ratio = (problematic_indices.size / values.size if values.size > 0 else None)
+    return {
+        "statistics": statistics,
+        "criterion": criterion,
+        "threshold": threshold,
+        "failed_indices": failed_indices,
+        "non_finite_indices": non_finite_indices,
+        "problematic_indices": problematic_indices,
+        "failure_ratio": failure_ratio
+    }
+
+
