@@ -79,7 +79,7 @@ def validate_mesh_configuration(dimension, topology, spacing, geometry, cell_typ
 class Mesh:
     def __init__(self, dimension, points, cells, cell_types, topology, spacing, geometry, source = "generated", motion = "static", refinement = "fixed"):
         self.dimension = dimension
-        self.points = np.asarray(points, dtype = float)
+        self.points = np.ascontiguousarray(points, dtype = float)
         self.cells = [np.asarray(cell) for cell in cells]
         self.cell_types = list(cell_types)
         self.topology = topology
@@ -203,6 +203,12 @@ class Mesh:
         self.owner = np.asarray(self.owner, dtype = np.intp)
         self.neighbour = np.asarray(self.neighbour, dtype = np.intp)
         self.n_faces = len(self.faces)
+        self.flatten_mesh_connectivity()
+
+    def flatten_mesh_connectivity(self):
+        (self.cell_connectivity, self.cell_offsets) = flatten_connectivity(self.cells)
+        (self.face_connectivity, self.face_offsets) = flatten_connectivity(self.faces)
+        (self.cell_face_connectivity, self.cell_face_offsets) = flatten_connectivity(self.cell_faces)
 
     def decompose_cell(self, cell_index):
         faces = self.get_cell_faces(cell_index)
@@ -219,28 +225,7 @@ class Mesh:
         return simplices
 
     def compute_cell_geometry(self):
-        # Preallocate memory for cell volumes and centre coordinates
-        self.cell_volumes = np.empty(self.n_cells)
-        self.cell_centres = np.empty((self.n_cells, self.dimension))
-        for cell_index in range(self.n_cells):
-            simplices = self.decompose_cell(cell_index)
-            # Initialise accumulators
-            volume = 0.0
-            weighted_centre = np.zeros(self.dimension)
-            for simplex in simplices:
-                simplex_volume, simplex_centre = simplex_geometry(simplex)
-                # Signed simplex contributions must produce a positive cell measure
-                volume += simplex_volume # Accumulate signed volume
-                weighted_centre += simplex_volume * simplex_centre # Accumulate the first moment of volume
-            if not np.isfinite(volume) or volume <= 0: # Validate total cell volume before division
-                raise ValueError(f"Invalid volume in cell {cell_index}.")
-            # Store cell volume and volume-weighted centroid
-            centre = weighted_centre / volume
-            # Validate the geometric centroid before storing it
-            if not np.all(np.isfinite(centre)):
-                raise ValueError(f"Invalid centre in cell {cell_index}.")
-            self.cell_volumes[cell_index] = volume
-            self.cell_centres[cell_index] = centre
+        (self.cell_volumes,self.cell_centres) = _mesh_backend.compute_cell_geometry(self.points, self.cell_connectivity, self.cell_offsets, self.face_connectivity, self.face_offsets, self.cell_face_connectivity, self.cell_face_offsets, self.owner, self.neighbour)
 
     def decompose_face(self, face_index):
         if not 0 <= face_index < self.n_faces:
@@ -258,38 +243,7 @@ class Mesh:
         return simplices
 
     def compute_face_geometry(self):
-        # Preallocate memory for face geometry
-        self.face_areas = np.empty(self.n_faces)
-        self.face_centres = np.empty((self.n_faces, self.dimension))
-        self.face_area_vectors = np.empty((self.n_faces, self.dimension))
-        self.face_normals = np.empty((self.n_faces, self.dimension))
-        for face_index in range(self.n_faces):
-            simplices = self.decompose_face(face_index)
-            # Initialise accumulators
-            area = 0.0
-            weighted_centre = np.zeros(self.dimension)
-            area_vector = np.zeros(self.dimension)
-            for simplex in simplices:
-                simplex_area, simplex_centre = simplex_geometry(simplex)
-                # Accumulate scalar area and first moment of area
-                area += simplex_area
-                weighted_centre += simplex_area * simplex_centre
-                area_vector += simplex_area_vector(simplex) # Accumulate oriented area vectors
-            if not np.isfinite(area) or area <= 0: # Validate scalar area
-                raise ValueError(f"Invalid area in face {face_index}.")
-            # Validate the resultant area vector
-            magnitude = np.linalg.norm(area_vector)
-            if not np.isfinite(magnitude) or magnitude <= 0:
-                raise ValueError(f"Invalid area vector in face {face_index}.")
-            # Store face geometry, Face measure: edge length in 2D and surface area in 3D
-            centre = weighted_centre / area
-            # Validate the geometric centroid before storing it
-            if not np.all(np.isfinite(centre)):
-                raise ValueError(f"Invalid centre in face {face_index}.")
-            self.face_areas[face_index] = area
-            self.face_centres[face_index] = centre
-            self.face_area_vectors[face_index] = area_vector
-            self.face_normals[face_index] = area_vector / magnitude
+        (self.face_areas, self.face_centres, self.face_area_vectors, self.face_normals) = _mesh_backend.compute_face_geometry(self.points, self.face_connectivity, self.face_offsets)
 
     def get_cell_face_orientation(self, cell_index, face_index):
         if not 0 <= cell_index < self.n_cells:
@@ -673,4 +627,14 @@ def evaluate_quality_metric(values, criterion, threshold = None):
         "failure_ratio": failure_ratio
     }
 
-
+# CSR-style Connectivity ; CSR: Compressed Sparse Row
+# for different length of connectivity combine into two arrays
+def flatten_connectivity(entities):
+    counts = np.fromiter((len(entity) for entity in entities), dtype = np.intp, count = len(entities)) # create 1D array
+    offsets = np.empty(len(entities) + 1, dtype = np.intp) # index to determine the cell
+    offsets[0] = 0
+    np.cumsum(counts, out = offsets[1:])
+    connectivity = np.empty(offsets[-1], dtype = np.intp)
+    for index, entity in enumerate(entities):
+        connectivity[offsets[index] : offsets[index + 1]] = entity
+    return connectivity, offsets

@@ -24,6 +24,13 @@ pybind11_add_module(_mesh_backend
     mesh/cpp/bindings.cpp
     mesh/cpp/quality.cpp
     mesh/cpp/quality.hpp
+    mesh/cpp/geometry.cpp
+    mesh/cpp/geometry.hpp
+    mathematics/vectors.hpp
+)
+
+target_include_directories(_mesh_backend PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
 set_target_properties(_mesh_backend PROPERTIES

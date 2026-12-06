@@ -1,8 +1,10 @@
 #include <pybind11/pybind11.h>
 
 #include "quality.hpp"
+#include "geometry.hpp"
 
 PYBIND11_MODULE(_mesh_backend, m) {
+    ////////// Quality //////////
         m.def(
         "compute_face_quality",
         &compute_face_quality,
@@ -20,5 +22,26 @@ PYBIND11_MODULE(_mesh_backend, m) {
         py::arg("face_area_vectors").noconvert(),
         py::arg("owner").noconvert(),
         py::arg("neighbour").noconvert()
+    );
+    ////////// Geometry //////////
+        m.def(
+        "compute_cell_geometry",
+        &compute_cell_geometry,
+        py::arg("points").noconvert(),
+        py::arg("cell_connectivity").noconvert(),
+        py::arg("cell_offsets").noconvert(),
+        py::arg("face_connectivity").noconvert(),
+        py::arg("face_offsets").noconvert(),
+        py::arg("cell_face_connectivity").noconvert(),
+        py::arg("cell_face_offsets").noconvert(),
+        py::arg("owner").noconvert(),
+        py::arg("neighbour").noconvert()
+    );
+        m.def(
+        "compute_face_geometry",
+        &compute_face_geometry,
+        py::arg("points").noconvert(),
+        py::arg("face_connectivity").noconvert(),
+        py::arg("face_offsets").noconvert()
     );
 }
