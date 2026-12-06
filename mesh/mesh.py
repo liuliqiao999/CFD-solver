@@ -356,40 +356,7 @@ class Mesh:
             raise ValueError(f"Face planarity validation failed for {invalid_faces.size} faces.")
 
     def compute_face_shape_quality(self):
-        self.face_planarity_errors = np.zeros(self.n_faces)
-        self.face_convexity_errors = np.zeros(self.n_faces)
-        # Faces in 2D are line segments and are inherently
-        # planar and convex
-        if self.dimension == 2:
-            return
-        for face_index in range(self.n_faces):
-            vertices = self.points[list(self.faces[face_index])]
-            # Non-degenerate triangular faces are inherently
-            # planar and convex
-            if len(vertices) == 3:
-                continue
-            centre = self.face_centres[face_index]
-            normal = self.face_normals[face_index]
-            # Face planarity
-            distances = np.abs((vertices - centre) @ normal)
-            # Normalise by the characteristic face length to obtain a dimensionless, scale-independent planarity error
-            characteristic_length = np.sqrt(self.face_areas[face_index])
-            self.face_planarity_errors[face_index] = (np.max(distances) / characteristic_length)
-            # Face convexity
-            edges = np.roll(vertices, -1, axis = 0) - vertices
-            next_edges = np.roll(edges, -1, axis = 0)
-            edge_lengths = np.linalg.norm(edges, axis = 1)
-            next_edge_lengths = np.roll(edge_lengths, -1)
-            if (not np.all(np.isfinite(edge_lengths)) or np.any(edge_lengths <= 0)):
-                raise ValueError(f"Invalid edge length in face {face_index}.")
-            cross_products = np.cross(edges, next_edges)
-            # Normalise by the product of adjacent edge lengths to obtain dimensionless, scale-independent turning measures
-            turning_measures = ((cross_products @ normal) / (edge_lengths * next_edge_lengths))
-            # Prevent non-finite values from being masked by the convexity error calculation
-            if not np.all(np.isfinite(turning_measures)):
-                raise ValueError(f"Invalid turning measure in face {face_index}.")    
-            # Negative turning measures indicate concavity
-            self.face_convexity_errors[face_index] = max(0.0, -np.min(turning_measures))
+        (self.face_planarity_errors, self.face_convexity_errors) = _mesh_backend.compute_face_shape_quality(self.points, self.face_connectivity, self.face_offsets, self.face_areas, self.face_centres, self.face_normals)
 
     def validate_face_convexity(self, tolerance = 1e-10):
         if not np.isfinite(tolerance) or tolerance <= 0:

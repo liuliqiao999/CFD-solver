@@ -44,4 +44,14 @@ PYBIND11_MODULE(_mesh_backend, m) {
         py::arg("face_connectivity").noconvert(),
         py::arg("face_offsets").noconvert()
     );
+        m.def(
+        "compute_face_shape_quality",
+        &compute_face_shape_quality,
+        py::arg("points").noconvert(),
+        py::arg("face_connectivity").noconvert(),
+        py::arg("face_offsets").noconvert(),
+        py::arg("face_areas").noconvert(),
+        py::arg("face_centres").noconvert(),
+        py::arg("face_normals").noconvert()
+    );
 }
