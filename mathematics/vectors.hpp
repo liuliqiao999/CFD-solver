@@ -83,15 +83,12 @@ namespace mathematics
 
 
     ////////// Vector Products //////////
-
     template <std::size_t D>
     double dot_product(const Vector<D>& a, const Vector<D>& b)
     {
         double result = 0.0;
-
         for (std::size_t i = 0; i < D; ++i)
         {result += a[i] * b[i];}
-
         return result;
     }
 
@@ -120,16 +117,10 @@ namespace mathematics
     template <std::size_t D>
     double vector_norm(const Vector<D>& a)
     {
-        if constexpr (D == 2)
-        {return std::hypot(a[0], a[1]);}
-        else if constexpr (D == 3)
-        {return std::hypot(a[0], a[1], a[2]);}
-        else
-        {
-            double magnitude = 0.0;
-            for (const auto component : a){magnitude = std::hypot(magnitude, component);}
-            return magnitude;
-        }
+        double magnitude = 0.0;
+        for (const auto component : a)
+        {magnitude = std::hypot(magnitude, component);}
+        return magnitude;
     }
 
     template <std::size_t D>
