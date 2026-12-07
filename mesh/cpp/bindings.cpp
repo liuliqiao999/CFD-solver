@@ -65,4 +65,13 @@ PYBIND11_MODULE(_mesh_backend, m) {
         py::arg("cell_volumes").noconvert(),
         py::arg("face_areas").noconvert()
     );
+        m.def(
+        "compute_cell_aspect_ratio",
+        &compute_cell_aspect_ratio,
+        py::arg("points").noconvert(),
+        py::arg("face_connectivity").noconvert(),
+        py::arg("face_offsets").noconvert(),
+        py::arg("cell_face_connectivity").noconvert(),
+        py::arg("cell_face_offsets").noconvert()
+    );
 }

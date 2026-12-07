@@ -388,16 +388,7 @@ class Mesh:
         return sorted(edges)
 
     def compute_cell_aspect_ratio(self):
-        self.cell_aspect_ratios = np.empty(self.n_cells)
-        for cell_index in range(self.n_cells):
-            edges = np.asarray(self.get_cell_edges(cell_index))
-            edge_vectors = (self.points[edges[:, 1]] - self.points[edges[:, 0]]) # Calculate the lengths of all cell edges
-            edge_lengths = np.linalg.norm(edge_vectors, axis = 1)
-            min_length = np.min(edge_lengths)
-            max_length = np.max(edge_lengths)
-            if not np.all(np.isfinite(edge_lengths)) or min_length <= 0:  # A zero-length edge represents geometric degeneracy
-                raise ValueError(f"Invalid edge length in cell {cell_index}.")
-            self.cell_aspect_ratios[cell_index] = max_length / min_length # Calculate the dimensionless edge-based aspect ratio
+        self.cell_aspect_ratios = _mesh_backend.compute_cell_aspect_ratio(self.points, self.face_connectivity, self.face_offsets, self.cell_face_connectivity, self.cell_face_offsets)
 
     def compute_face_quality(self):
         (self.face_non_orthogonality_angles, self.face_skewness) = _mesh_backend.compute_face_quality(self.cell_centres, self.face_centres, self.face_normals, self.owner, self.neighbour)

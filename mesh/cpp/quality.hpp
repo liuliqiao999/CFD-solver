@@ -37,3 +37,11 @@ py::tuple compute_geometric_degeneracy(
     py::array_t<double, py::array::c_style> cell_volumes,
     py::array_t<double, py::array::c_style> face_areas
 );
+
+py::array_t<double> compute_cell_aspect_ratio(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> face_offsets,
+    py::array_t<py::ssize_t, py::array::c_style> cell_face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> cell_face_offsets
+);

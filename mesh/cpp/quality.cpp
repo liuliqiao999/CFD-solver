@@ -102,6 +102,43 @@ namespace {
             ratios(i) = ratio;
         }
     }
+    ////////// Cell Aspect Ratio //////////
+    template <std::size_t D, typename Points, typename Indices, typename Offsets>
+    void compute_face_edge_extrema(
+        const Points& points,
+        const Indices& indices,
+        const Offsets& offsets,
+        std::vector<double>& min_lengths,
+        std::vector<double>& max_lengths
+    )
+    {
+        using namespace mathematics;
+        for (py::ssize_t f = 0; f < offsets.shape(0) - 1; ++f)
+        {
+            const auto start = offsets(f);
+            const auto end = offsets(f + 1);
+            const auto count = end - start;
+            double min_length = std::numeric_limits<double>::infinity();
+            double max_length = 0.0;
+            // A two-dimensional face contains a single edge.
+            const auto n_edges = D == 2 ? 1 : count;
+            for (py::ssize_t i = 0; i < n_edges; ++i)
+            {
+                const auto a = indices(start + i);
+                const auto b = indices(start + (i + 1) % count);
+                Vector<D> displacement{};
+                for (std::size_t d = 0; d < D; ++d)
+                {displacement[d] = points(b, d) - points(a, d);}
+                const double length = vector_norm(displacement);
+                if (!std::isfinite(length) || length <= 0.0)
+                {throw std::invalid_argument("Invalid face edge length.");}
+                min_length = std::min(min_length, length);
+                max_length = std::max(max_length, length);
+            }
+            min_lengths[f] = min_length;
+            max_lengths[f] = max_length;
+        }
+    }
 }
 
 py::tuple compute_face_quality(
@@ -453,4 +490,81 @@ py::tuple compute_geometric_degeneracy(
         compute_degeneracy_ratios<3>(coordinates, fi, fo, areas, fr, 2);
     }
     return py::make_tuple(cell_ratios, face_ratios);
+}
+
+////////// Cell Aspect Ratio //////////
+py::array_t<double> compute_cell_aspect_ratio(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> face_offsets,
+    py::array_t<py::ssize_t, py::array::c_style> cell_face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> cell_face_offsets
+)
+{
+    auto coordinates = points.unchecked<2>();
+    auto fi = face_connectivity.unchecked<1>();
+    auto fo = face_offsets.unchecked<1>();
+    auto cfi = cell_face_connectivity.unchecked<1>();
+    auto cfo = cell_face_offsets.unchecked<1>();
+
+    const auto dimension = coordinates.shape(1);
+    const auto n_points = coordinates.shape(0);
+    const auto n_faces = fo.shape(0) - 1;
+    const auto n_cells = cfo.shape(0) - 1;
+    validate_dimension(dimension);
+    if (n_points <= 0 || n_faces <= 0 || n_cells <= 0)
+    {throw std::invalid_argument("Empty mesh geometry.");}
+    validate_face_shape_connectivity(face_connectivity, face_offsets, n_points, dimension);
+    // Validate cell-face connectivity.
+    if (cfo(0) != 0 || cfo(n_cells) != cfi.shape(0))
+    {throw std::invalid_argument("Invalid cell-face offsets.");}
+    for (py::ssize_t c = 0; c < n_cells; ++c)
+    {
+        const auto start = cfo(c);
+        const auto end = cfo(c + 1);
+        if (start < 0 || end < start || end > cfi.shape(0))
+        {throw std::invalid_argument("Invalid cell-face connectivity range.");}
+        if (end - start < dimension + 1)
+        {throw std::invalid_argument("Invalid cell face count.");}
+    }
+    for (py::ssize_t i = 0; i < cfi.shape(0); ++i)
+    {
+        if (cfi(i) < 0 || cfi(i) >= n_faces)
+        {throw std::invalid_argument("Invalid cell face index.");}
+    }
+    // Validate point coordinates.
+    for (py::ssize_t i = 0; i < n_points; ++i)
+    {
+        for (py::ssize_t d = 0; d < dimension; ++d)
+        {
+            if (!std::isfinite(coordinates(i, d)))
+            {throw std::invalid_argument("Invalid point coordinates.");}
+        }
+    }
+    std::vector<double> min_lengths(n_faces);
+    std::vector<double> max_lengths(n_faces);
+    // Compute edge length extrema for each face.
+    if (dimension == 2)
+    {compute_face_edge_extrema<2>(coordinates, fi, fo, min_lengths, max_lengths);}
+    else
+    {compute_face_edge_extrema<3>(coordinates, fi, fo, min_lengths, max_lengths);}
+    py::array_t<double> aspect_ratios(n_cells);
+    auto ratios = aspect_ratios.mutable_unchecked<1>();
+    // Aggregate face edge extrema for each cell.
+    for (py::ssize_t c = 0; c < n_cells; ++c)
+    {
+        double min_length = std::numeric_limits<double>::infinity();
+        double max_length = 0.0;
+        for (auto i = cfo(c); i < cfo(c + 1); ++i)
+        {
+            const auto face = cfi(i);
+            min_length = std::min(min_length, min_lengths[face]);
+            max_length = std::max(max_length, max_lengths[face]);
+        }
+        const double ratio = max_length / min_length;
+        if (!std::isfinite(ratio) || ratio < 1.0)
+        {throw std::invalid_argument("Invalid cell aspect ratio.");}
+        ratios(c) = ratio;
+    }
+    return aspect_ratios;
 }
