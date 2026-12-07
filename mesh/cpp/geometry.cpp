@@ -128,8 +128,23 @@ namespace
     }
 
     // Oriented area vector of a three-dimensional triangle.
-    Vector<3> simplex_area_vector(const Vector<3>& a, const Vector<3>& b, const Vector<3>& c )
-    {return cross_product(b - a, c - a) / 2.0;}
+    Vector<3> simplex_area_vector(const Vector<3>& a,const Vector<3>& b, const Vector<3>& c)
+    {
+        const auto ab = b - a;
+        const auto bc = c - b;
+        const auto ca = a - c;
+
+        const double length_ab = vector_norm(ab);
+        const double length_bc = vector_norm(bc);
+        const double length_ca = vector_norm(ca);
+
+        // Use the two shorter edges to reduce cancellation. Preserve the original triangle orientation.
+        if (length_ab >= length_bc && length_ab >= length_ca)
+        {return cross_product(bc, ca) / 2.0;}
+        if (length_bc >= length_ab && length_bc >= length_ca)
+        {return cross_product(ca, ab) / 2.0;}
+        return cross_product(ab, bc) / 2.0;
+    }
 
     ////////// Cell Geometry //////////
     template <std::size_t D>
@@ -280,10 +295,10 @@ namespace
                     const double simplex_area = vector_norm(simplex_vector);
                     area += simplex_area;
                     area_vector += simplex_vector;
-                    weighted_centre += simplex_area * simplex_centroid(a, b, c);
+                    weighted_centre += simplex_area * ((b - a) + (c - a)) / 3.0;
                 }
                 if (std::isfinite(area) && area > 0.0)
-                {centre = weighted_centre / area;}
+                {centre = a + weighted_centre / area;}
             }
 
             // Validate the total face measure.

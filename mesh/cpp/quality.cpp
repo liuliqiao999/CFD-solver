@@ -24,6 +24,7 @@ namespace {
     }
 
     ////////// Face Shape Input Validation //////////
+
     void validate_face_shape_connectivity(
         py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
         py::array_t<py::ssize_t, py::array::c_style> face_offsets,
@@ -57,6 +58,50 @@ namespace {
         }
     }
 
+    ////////// Geometric Degeneracy //////////
+    template <std::size_t D, typename Points, typename Indices, typename Offsets, typename Measures, typename Ratios>
+    void compute_degeneracy_ratios(
+        const Points& points, const Indices& indices,
+        const Offsets& offsets, const Measures& measures,
+        Ratios& ratios, std::size_t intrinsic_dimension
+    )
+    {
+        using namespace mathematics;
+        for (py::ssize_t i = 0; i < measures.shape(0); ++i)
+        {
+            const double measure = measures(i);
+            if (!std::isfinite(measure) || measure <= 0.0) {throw std::invalid_argument("Invalid geometric measure.");}
+            double length = 0.0;
+            // Calculate the maximum pairwise vertex separation.
+            for (auto a = offsets(i); a < offsets(i + 1); ++a)
+            {
+                for (auto b = a + 1; b < offsets(i + 1); ++b)
+                {
+                    Vector<D> displacement{};
+                    for (std::size_t d = 0; d < D; ++d)
+                    {displacement[d] = points(indices(b), d) - points(indices(a), d);}
+                    const double distance = vector_norm(displacement);
+                    if (!std::isfinite(distance)) {throw std::invalid_argument("Invalid vertex separation.");}
+                    length = std::max(length, distance);
+                }
+            }
+            if (!std::isfinite(length) || length <= 0.0)
+            {throw std::invalid_argument("Invalid characteristic length.");}
+            // Separate mantissas and exponents to avoid intermediate
+            // overflow, underflow and premature subnormal rounding.
+            int measure_exponent = 0;
+            int length_exponent = 0;
+            const double measure_mantissa = std::frexp(measure, &measure_exponent);
+            const double length_mantissa = std::frexp(length, &length_exponent);
+            double ratio_mantissa = measure_mantissa;
+            for (std::size_t d = 0; d < intrinsic_dimension; ++d) {ratio_mantissa /= length_mantissa;}
+            const int ratio_exponent = measure_exponent - static_cast<int>(intrinsic_dimension) * length_exponent;
+            // Apply the combined exponent only after normalisation.
+            const double ratio = std::ldexp(ratio_mantissa, ratio_exponent);
+            if (!std::isfinite(ratio)) {throw std::invalid_argument("Invalid geometric degeneracy ratio.");}
+            ratios(i) = ratio;
+        }
+    }
 }
 
 py::tuple compute_face_quality(
@@ -136,14 +181,16 @@ py::tuple compute_face_quality(
             }
         } 
         else 
-        {   
-            for (py::ssize_t i = 0; i < dimension; ++i)  // Project the owner cell centre onto the boundary face plane
+        {
+            // Project the owner cell centre onto the boundary face plane
+            for (py::ssize_t i = 0; i < dimension; ++i) 
             {
                 const double offset = face_displacement[i] - numerator * normals(f, i);
                 skewness_squared += offset * offset;
             }
         }
-        skewness_result(f) = std::sqrt(skewness_squared) / characteristic_length; // Normalise by the characteristic distance to obtain a dimensionless, scale-independent skewness measure
+        // Normalise by the characteristic distance to obtain a dimensionless, scale-independent skewness measure
+        skewness_result(f) = std::sqrt(skewness_squared) / characteristic_length;
     }
     return py::make_tuple(angles, skewness);
 }
@@ -242,6 +289,7 @@ py::tuple compute_face_shape_quality(
 )
 {
     using namespace mathematics;
+
     auto vertices = points.unchecked<2>();
     auto connectivity = face_connectivity.unchecked<1>();
     auto offsets = face_offsets.unchecked<1>();
@@ -309,7 +357,7 @@ py::tuple compute_face_shape_quality(
             const Vector<3> a = {vertices(current, 0), vertices(current, 1), vertices(current, 2)};
             const Vector<3> b = {vertices(next, 0), vertices(next, 1), vertices(next, 2)};
             // Face planarity.
-            const double distance = std::abs(dot_product(a - centre, normal));
+            const double distance = std::abs(compensated_dot_product(a - centre, normal));
             if (!std::isfinite(distance))
             {throw std::invalid_argument("Invalid face planarity distance.");}
             max_distance = std::max(max_distance, distance);
@@ -326,7 +374,9 @@ py::tuple compute_face_shape_quality(
         // Negative turning measures indicate concavity.
         for (py::ssize_t i = 0; i < count; ++i)
         {
-            const double turning_measure = dot_product(cross_product(unit_edges[i], unit_edges[(i + 1) % count]), normal);
+            const double turning_measure = dot_product(
+                cross_product(unit_edges[i], unit_edges[(i + 1) % count]), normal
+            );
             if (!std::isfinite(turning_measure))
             {throw std::invalid_argument("Invalid face turning measure.");}
             convexity_error = std::max(convexity_error, -turning_measure);
@@ -334,4 +384,73 @@ py::tuple compute_face_shape_quality(
         convexity_result(f) = convexity_error;
     }
     return py::make_tuple(planarity_errors, convexity_errors);
+}
+
+////////// Geometric Degeneracy //////////
+py::tuple compute_geometric_degeneracy(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> cell_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> cell_offsets,
+    py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> face_offsets,
+    py::array_t<double, py::array::c_style> cell_volumes,
+    py::array_t<double, py::array::c_style> face_areas
+)
+{
+    auto coordinates = points.unchecked<2>();
+    auto ci = cell_connectivity.unchecked<1>();
+    auto co = cell_offsets.unchecked<1>();
+    auto fi = face_connectivity.unchecked<1>();
+    auto fo = face_offsets.unchecked<1>();
+    auto volumes = cell_volumes.unchecked<1>();
+    auto areas = face_areas.unchecked<1>();
+    const auto dimension = coordinates.shape(1);
+    const auto n_points = coordinates.shape(0);
+    const auto n_cells = volumes.shape(0);
+    const auto n_faces = areas.shape(0);
+    validate_dimension(dimension);
+    if (n_points <= 0 || n_cells <= 0 || n_faces <= 0)
+    {throw std::invalid_argument("Empty mesh geometry.");}
+    if (co.shape(0) - 1 != n_cells || fo.shape(0) - 1 != n_faces)
+    {throw std::invalid_argument("Inconsistent mesh array dimensions.");}
+    if (co(0) != 0 || co(n_cells) != ci.shape(0))
+    {throw std::invalid_argument("Invalid cell offsets.");}
+    for (py::ssize_t c = 0; c < n_cells; ++c)
+    {
+        const auto start = co(c);
+        const auto end = co(c + 1);
+        if (start < 0 || end < start || end > ci.shape(0))
+        {throw std::invalid_argument("Invalid cell connectivity range.");}
+        if (end - start < dimension + 1)
+        {throw std::invalid_argument("Invalid cell vertex count.");}
+    }
+    for (py::ssize_t i = 0; i < ci.shape(0); ++i)
+    {
+        if (ci(i) < 0 || ci(i) >= n_points)
+        {throw std::invalid_argument("Invalid cell point index.");}
+    }
+    validate_face_shape_connectivity(face_connectivity, face_offsets, n_points, dimension);
+    for (py::ssize_t i = 0; i < n_points; ++i)
+    {
+        for (py::ssize_t d = 0; d < dimension; ++d)
+        {
+            if (!std::isfinite(coordinates(i, d)))
+            {throw std::invalid_argument("Invalid point coordinates.");}
+        }
+    }
+    py::array_t<double> cell_ratios(n_cells);
+    py::array_t<double> face_ratios(n_faces);
+    auto cr = cell_ratios.mutable_unchecked<1>();
+    auto fr = face_ratios.mutable_unchecked<1>();
+    if (dimension == 2)
+    {
+        compute_degeneracy_ratios<2>(coordinates, ci, co, volumes, cr, 2);
+        compute_degeneracy_ratios<2>(coordinates, fi, fo, areas, fr, 1);
+    }
+    else
+    {
+        compute_degeneracy_ratios<3>(coordinates, ci, co, volumes, cr, 3);
+        compute_degeneracy_ratios<3>(coordinates, fi, fo, areas, fr, 2);
+    }
+    return py::make_tuple(cell_ratios, face_ratios);
 }

@@ -54,4 +54,15 @@ PYBIND11_MODULE(_mesh_backend, m) {
         py::arg("face_centres").noconvert(),
         py::arg("face_normals").noconvert()
     );
+        m.def(
+        "compute_geometric_degeneracy",
+        &compute_geometric_degeneracy,
+        py::arg("points").noconvert(),
+        py::arg("cell_connectivity").noconvert(),
+        py::arg("cell_offsets").noconvert(),
+        py::arg("face_connectivity").noconvert(),
+        py::arg("face_offsets").noconvert(),
+        py::arg("cell_volumes").noconvert(),
+        py::arg("face_areas").noconvert()
+    );
 }

@@ -366,18 +366,7 @@ class Mesh:
             raise ValueError(f"Face convexity validation failed for {invalid_faces.size} faces.")
 
     def compute_geometric_degeneracy(self):
-        self.cell_degeneracy_ratios = np.empty(self.n_cells)
-        self.face_degeneracy_ratios = np.empty(self.n_faces)
-        for cell_index in range(self.n_cells):
-            vertices = self.points[self.cells[cell_index]]
-            characteristic_length = compute_characteristic_length(vertices)
-            # Normalise cell measure by the characteristic length ; raised to the spatial dimension
-            self.cell_degeneracy_ratios[cell_index] = (self.cell_volumes[cell_index] / characteristic_length ** self.dimension)
-        for face_index in range(self.n_faces):
-            vertices = self.points[list(self.faces[face_index])]
-            characteristic_length = compute_characteristic_length(vertices)
-            # Normalise face measure by its intrinsic dimension to obtain a dimensionless, scale-independent ratio
-            self.face_degeneracy_ratios[face_index] = (self.face_areas[face_index] / characteristic_length ** (self.dimension - 1))
+        (self.cell_degeneracy_ratios, self.face_degeneracy_ratios) = _mesh_backend.compute_geometric_degeneracy(self.points, self.cell_connectivity, self.cell_offsets, self.face_connectivity, self.face_offsets, self.cell_volumes, self.face_areas)
 
     def validate_geometric_degeneracy(self, tolerance = 1e-12):
         if not np.isfinite(tolerance) or tolerance <= 0:

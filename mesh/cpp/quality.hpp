@@ -27,3 +27,13 @@ py::tuple compute_face_shape_quality(
     py::array_t<double, py::array::c_style> face_centres,
     py::array_t<double, py::array::c_style> face_normals
 );
+
+py::tuple compute_geometric_degeneracy(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> cell_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> cell_offsets,
+    py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
+    py::array_t<py::ssize_t, py::array::c_style> face_offsets,
+    py::array_t<double, py::array::c_style> cell_volumes,
+    py::array_t<double, py::array::c_style> face_areas
+);
