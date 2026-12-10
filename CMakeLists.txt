@@ -22,16 +22,31 @@ find_package(pybind11 CONFIG REQUIRED)
 
 pybind11_add_module(_mesh_backend
     mesh/cpp/bindings.cpp
-    mesh/cpp/quality.cpp
-    mesh/cpp/quality.hpp
     mesh/cpp/geometry.cpp
     mesh/cpp/geometry.hpp
+    mesh/cpp/quality.cpp
+    mesh/cpp/quality.hpp
+    mesh/cpp/validation.hpp
+    mesh/cpp/geometry_kernels.hpp
     mathematics/vectors.hpp
+    mathematics/precision.hpp
 )
 
 target_include_directories(_mesh_backend PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
+
+# Preserve error-free floating-point transformations.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(_mesh_backend PRIVATE
+        -fno-fast-math
+        -ffp-contract=off
+    )
+elseif(MSVC)
+    target_compile_options(_mesh_backend PRIVATE
+        /fp:strict
+    )
+endif()
 
 set_target_properties(_mesh_backend PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mesh"

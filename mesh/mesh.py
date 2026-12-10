@@ -1,5 +1,4 @@
 import numpy as np
-import math #No factorial calculations in numpy
 from . import _mesh_backend
 
 mesh_quality_metrics = {
@@ -441,67 +440,6 @@ class Mesh:
             "passed": cell_indices.size == 0 and face_indices.size == 0
         }
         return assessment
-
-def simplex_geometry(vertices):
-    vertices = np.asarray(vertices, dtype = float)
-    if vertices.ndim != 2:
-        raise ValueError("Invalid simplex vertex array.")
-    if not np.all(np.isfinite(vertices)):
-        raise ValueError("Simplex coordinates must be finite.")
-    dimension = vertices.shape[1]
-    simplex_dimension = vertices.shape[0] - 1
-    # Validate intrinsic and embedding dimensions
-    if not 1 <= simplex_dimension <= dimension:
-        raise ValueError("Invalid simplex dimension.")
-    # Construct the simplex edge matrix
-    matrix = (vertices[1:] - vertices[0]).T
-    if simplex_dimension == dimension:
-        determinant = np.linalg.det(matrix) # Full-dimensional simplex: preserve signed measure
-    else:
-        # Embedded simplex: calculate unsigned measure using SVD
-        singular_values = np.linalg.svd(matrix, compute_uv = False)
-        determinant = np.prod(singular_values)
-    measure = determinant / math.factorial(simplex_dimension)
-    if not np.isfinite(measure):
-        raise ValueError("Invalid simplex measure.")
-    # Calculate the geometric centroid
-    centre = np.mean(vertices, axis = 0)
-    return [measure, centre]
-    
-def simplex_area_vector(vertices):
-    vertices = np.asarray(vertices, dtype = float)
-    # Face simplices are line segments in 2D and triangles in 3D
-    if vertices.ndim != 2:
-        raise ValueError("Invalid simplex vertex array.")
-    dimension = vertices.shape[1]
-    if vertices.shape[0] != dimension:
-        raise ValueError("Invalid face simplex vertex count.")
-    if dimension == 2:
-        # Rotate the edge vector clockwise by 90 degrees
-        edge = vertices[1] - vertices[0]
-        return np.array([edge[1], -edge[0]])
-    elif dimension == 3:
-        # Calculate the oriented triangular area vector
-        a = vertices[1] - vertices[0]
-        b = vertices[2] - vertices[0]
-        return 0.5 * np.cross(a, b)
-    else:
-        raise ValueError("Invalid spatial dimension.")
-
-
-def compute_characteristic_length(vertices):
-    vertices = np.asarray(vertices, dtype = float)
-    if not np.all(np.isfinite(vertices)):
-        raise ValueError("Vertex coordinates must be finite.")
-    # Calculate pairwise displacement vectors between vertices
-    displacements = vertices[:, None, :] - vertices[None, :, :]
-    # Use the maximum vertex separation as the characteristic length
-    distances = np.linalg.norm(displacements, axis = -1)
-    characteristic_length = np.max(distances)
-    # Prevent division by zero and non-finite normalisation factors
-    if (not np.isfinite(characteristic_length) or characteristic_length <= 0):
-        raise ValueError("Invalid characteristic length.")
-    return characteristic_length
 
 def configure_mesh_quality_thresholds(thresholds = None):
     configured_thresholds = mesh_quality_thresholds.copy() # Preserve the default configuration

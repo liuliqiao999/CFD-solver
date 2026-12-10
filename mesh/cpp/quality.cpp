@@ -1,61 +1,128 @@
 #include "quality.hpp"
+#include "validation.hpp"
+#include "geometry_kernels.hpp"
 #include "mathematics/vectors.hpp"
+#include "mathematics/precision.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <stdexcept>
 #include <limits>
 #include <vector>
 
+using namespace mesh_validation;
+using namespace mesh_geometry;
+
 namespace {
-    void validate_dimension(py::ssize_t dimension)
+    // Robust face planarity
+    double compute_robust_face_planarity(const std::vector<mathematics::Vector<3>>& vertices)
     {
-        if (dimension != 2 && dimension != 3) 
-        {throw std::invalid_argument("Invalid spatial dimension.");}
+        using namespace mathematics;
+        const std::size_t count = vertices.size();
+        if (count < 3)
+        {throw std::invalid_argument("Invalid face vertex count.");}
+        if (count == 3)
+        {return 0.0;}
+        // Scale each coordinate axis independently.
+        const auto exponents = geometry_scaling_exponents<3>(std::size_t{0}, vertices.size(), [&](std::size_t i, std::size_t j){return vertices[i][j];});
+        const int volume_exponent = exponents[0] + exponents[1] + exponents[2];
+        const auto area_exponents = area_vector_exponents(exponents);
+        std::vector<Vector<3>> scaled_vertices(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            scaled_vertices[i] = scale_coordinates(vertices[i], exponents);
+        }
+        // Construct exact local coordinates.
+        std::vector<ExpansionVector3> local(count);
+        const auto& origin = scaled_vertices[0];
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            local[i] = expansion_vector_difference(scaled_vertices[i], origin);
+        }
+        // Construct exact triangle and total area vectors.
+        const auto [triangle_vectors, area_vector] = compute_fan_area_vectors(count, [&](std::size_t i) -> const ExpansionVector3& {return local[i];});
+        // Determine a common physical area-vector scale.
+        const int common_area_exponent = common_vector_exponent(triangle_vectors, area_exponents);
+        // Calculate triangle areas in a common physical scale.
+        const auto [triangle_areas, total_area] =
+        compute_normalised_simplex_areas(triangle_vectors, area_exponents, common_area_exponent, 0.5);
+        const double area = estimate_expansion(total_area);
+        const double magnitude = vector_norm(normalise_expansion_vector(area_vector, area_exponents, common_area_exponent));
+        if (!std::isfinite(area) || area <= 0.0 || !std::isfinite(magnitude) || magnitude <= 0.0)
+        {throw std::invalid_argument("Invalid face area.");}
+        // All projection components share the same volume exponent.
+        std::vector<double> projected_values(count);
+        double projection_scale = 0.0;
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto projection = expansion_dot_product(local[i], area_vector);
+            projected_values[i] = estimate_expansion(projection);
+            projection_scale = std::max(projection_scale, std::abs(projected_values[i]));
+        }
+        // All exact projections vanish for a planar face.
+        if (projection_scale == 0.0)
+        {return 0.0;}
+        // Normalise projections before centroid accumulation.
+        int projection_exponent = 0;
+        std::frexp(projection_scale, &projection_exponent);
+        for (double& value : projected_values)
+        {
+            value = std::ldexp(value, -projection_exponent);
+        }
+        // Calculate the area-weighted centre projection.
+        Expansion weighted_projection;
+        for (std::size_t i = 1; i + 1 < count; ++i)
+        {
+            const double weight = triangle_areas[i - 1] / area;
+            const double triangle_projection = (projected_values[0] + projected_values[i] + projected_values[i + 1]) / 3.0;
+            weighted_projection = grow_expansion(weighted_projection, weight * triangle_projection);
+        }
+        const double centre_projection = estimate_expansion(weighted_projection);
+        double maximum_distance = 0.0;
+        for (const double projection : projected_values)
+        {
+            maximum_distance = std::max(maximum_distance, std::abs(projection - centre_projection));
+        }
+        // Separate the physical area exponent for square-root scaling.
+        int length_scale_exponent = common_area_exponent / 2;
+        int remainder = common_area_exponent - 2 * length_scale_exponent;
+        if (remainder < 0)
+        {
+            --length_scale_exponent;
+            remainder += 2;
+        }
+        const double length = std::sqrt(std::ldexp(area, remainder));
+        // Separate mantissas and exponents before normalisation.
+        int magnitude_exponent = 0;
+        int length_exponent = 0;
+        const double magnitude_mantissa = std::frexp(magnitude, &magnitude_exponent);
+        const double length_mantissa = std::frexp(length, &length_exponent);
+        const double planarity_mantissa = (maximum_distance / magnitude_mantissa) / length_mantissa;
+        const int planarity_exponent = projection_exponent + volume_exponent - common_area_exponent - magnitude_exponent - length_scale_exponent - length_exponent;
+        const double planarity = std::ldexp(planarity_mantissa, planarity_exponent);
+        if (!std::isfinite(planarity))
+        {throw std::invalid_argument("Invalid face planarity error.");}
+        return planarity;
     }
 
-    void validate_face_connectivity(
-        py::ssize_t owner,
-        py::ssize_t neighbour,
-        py::ssize_t n_cells
-    ) 
+    // Fast path for axis-aligned planar faces.
+    bool is_axis_aligned_planar(const std::vector<mathematics::Vector<3>>& vertices)
     {
-        if (owner < 0 || owner >= n_cells ||neighbour < -1 || neighbour >= n_cells ||owner == neighbour) 
-        {throw std::invalid_argument("Invalid face connectivity.");}
-    }
-
-    ////////// Face Shape Input Validation //////////
-
-    void validate_face_shape_connectivity(
-        py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
-        py::array_t<py::ssize_t, py::array::c_style> face_offsets,
-        py::ssize_t n_points,
-        py::ssize_t dimension
-    )
-    {
-        auto connectivity = face_connectivity.unchecked<1>();
-        auto offsets = face_offsets.unchecked<1>();
-        const auto n_indices = connectivity.shape(0);
-        const auto n_offsets = offsets.shape(0);
-
-        if (n_offsets < 2 || offsets(0) != 0 || offsets(n_offsets - 1) != n_indices)
-        {throw std::invalid_argument("Invalid face offsets.");}
-
-        for (py::ssize_t f = 0; f < n_offsets - 1; ++f)
+        for (std::size_t d = 0; d < 3; ++d)
         {
-            const auto start = offsets(f);
-            const auto end = offsets(f + 1);
-            if (start < 0 || end < start || end > n_indices)
-            {throw std::invalid_argument("Invalid face connectivity range.");}
-            const auto count = end - start;
-            if ((dimension == 2 && count != 2) || (dimension == 3 && count < 3))
-            {throw std::invalid_argument("Invalid face vertex count.");}
+            const double reference = vertices[0][d];
+            bool constant_coordinate = true;
+            for (const auto& vertex : vertices)
+            {
+                if (vertex[d] != reference)
+                {
+                    constant_coordinate = false;
+                    break;
+                }
+            }
+            if (constant_coordinate){return true;}
         }
-
-        for (py::ssize_t i = 0; i < n_indices; ++i)
-        {
-            if (connectivity(i) < 0 || connectivity(i) >= n_points)
-            {throw std::invalid_argument("Invalid face point index.");}
-        }
+        return false;
     }
 
     ////////// Geometric Degeneracy //////////
@@ -108,8 +175,8 @@ namespace {
         const Points& points,
         const Indices& indices,
         const Offsets& offsets,
-        std::vector<double>& min_lengths,
-        std::vector<double>& max_lengths
+        std::vector<mathematics::ScaledNorm>& min_lengths,
+        std::vector<mathematics::ScaledNorm>& max_lengths
     )
     {
         using namespace mathematics;
@@ -118,8 +185,8 @@ namespace {
             const auto start = offsets(f);
             const auto end = offsets(f + 1);
             const auto count = end - start;
-            double min_length = std::numeric_limits<double>::infinity();
-            double max_length = 0.0;
+            ScaledNorm min_length{0.5, std::numeric_limits<int>::max()};
+            ScaledNorm max_length{0.0, 0};
             // A two-dimensional face contains a single edge.
             const auto n_edges = D == 2 ? 1 : count;
             for (py::ssize_t i = 0; i < n_edges; ++i)
@@ -129,8 +196,11 @@ namespace {
                 Vector<D> displacement{};
                 for (std::size_t d = 0; d < D; ++d)
                 {displacement[d] = points(b, d) - points(a, d);}
-                const double length = vector_norm(displacement);
-                if (!std::isfinite(length) || length <= 0.0)
+                const auto length = scaled_vector_norm(displacement);
+                if (length.mantissa <= 0.0)
+                {throw std::invalid_argument("Invalid face edge length.");}
+                // Preserve rejection of unrepresentable edge lengths.
+                if (!std::isfinite(std::ldexp(length.mantissa, length.exponent)))
                 {throw std::invalid_argument("Invalid face edge length.");}
                 min_length = std::min(min_length, length);
                 max_length = std::max(max_length, length);
@@ -153,36 +223,31 @@ py::tuple compute_face_quality(
     auto normals = face_normals.unchecked<2>();
     auto owners = owner.unchecked<1>();
     auto neighbours = neighbour.unchecked<1>();
-
     const auto n_cells = cells.shape(0);
     const auto n_faces = faces.shape(0);
     const auto dimension = cells.shape(1);
-
     // Validate array dimensions and sizes
     validate_dimension(dimension);
-    if (faces.shape(1) != dimension || normals.shape(1) != dimension || normals.shape(0) != n_faces || owners.shape(0) != n_faces || neighbours.shape(0) != n_faces) 
+    if (faces.shape(1) != dimension || normals.shape(1) != dimension || normals.shape(0) != n_faces || owners.shape(0) != n_faces || neighbours.shape(0) != n_faces)
         {throw std::invalid_argument("Inconsistent mesh array dimensions.");}
     py::array_t<double> angles(n_faces);
     py::array_t<double> skewness(n_faces);
-
     auto angle_result = angles.mutable_unchecked<1>();
     auto skewness_result = skewness.mutable_unchecked<1>();
-
     const double radians_to_degrees = 180.0 / std::acos(-1.0);
     const double tolerance = 1e-12;
-
     for (py::ssize_t f = 0; f < n_faces; ++f) {
         const auto p = owners(f);
         const auto n = neighbours(f);
         // Validate owner and neighbour indices
-        validate_face_connectivity(p, n, n_cells);
+        validate_face_ownership(p, n, n_cells);
         double displacement[3] = {};
         double face_displacement[3] = {};
         double distance_squared = 0.0;
         double numerator = 0.0;
         double denominator = 0.0;
         // Calculate shared geometric quantities
-        for (py::ssize_t i = 0; i < dimension; ++i) 
+        for (py::ssize_t i = 0; i < dimension; ++i)
         {
             face_displacement[i] = faces(f, i) - cells(p, i);
             displacement[i] = n >= 0
@@ -192,7 +257,7 @@ py::tuple compute_face_quality(
             numerator += face_displacement[i] * normals(f, i);
             denominator += displacement[i] * normals(f, i);
         }
-        if (!std::isfinite(distance_squared) || distance_squared <= 0.0 || !std::isfinite(numerator) || !std::isfinite(denominator)) 
+        if (!std::isfinite(distance_squared) || distance_squared <= 0.0 || !std::isfinite(numerator) || !std::isfinite(denominator))
         {throw std::invalid_argument("Invalid face geometry.");}
         const double characteristic_length = std::sqrt(distance_squared);
         // Non-orthogonality
@@ -200,27 +265,27 @@ py::tuple compute_face_quality(
         angle_result(f) = std::acos(std::clamp(cosine, -1.0, 1.0)) * radians_to_degrees;
         // Skewness
         double skewness_squared = 0.0;
-        if (n >= 0) 
+        if (n >= 0)
         {
             // Detect nearly parallel centre-to-centre lines
             // using a dimensionless angular tolerance
-            if (std::abs(denominator) <= tolerance * characteristic_length) 
+            if (std::abs(denominator) <= tolerance * characteristic_length)
             {
                 skewness_result(f) =std::numeric_limits<double>::infinity();
                 continue;
             }
             // Calculate the intersection with the face plane
             const double lambda = numerator / denominator;
-            for (py::ssize_t i = 0; i < dimension; ++i) 
+            for (py::ssize_t i = 0; i < dimension; ++i)
             {
                 const double offset = face_displacement[i] - lambda * displacement[i];
                 skewness_squared += offset * offset;
             }
-        } 
-        else 
+        }
+        else
         {
             // Project the owner cell centre onto the boundary face plane
-            for (py::ssize_t i = 0; i < dimension; ++i) 
+            for (py::ssize_t i = 0; i < dimension; ++i)
             {
                 const double offset = face_displacement[i] - numerator * normals(f, i);
                 skewness_squared += offset * offset;
@@ -250,7 +315,7 @@ py::tuple compute_cell_quality(
     const auto dimension = area_vectors.shape(1);
     // Validate array dimensions and sizes
     validate_dimension(dimension);
-    if (area_vectors.shape(0) != n_faces || owners.shape(0) != n_faces ||neighbours.shape(0) != n_faces) 
+    if (area_vectors.shape(0) != n_faces || owners.shape(0) != n_faces ||neighbours.shape(0) != n_faces)
     {throw std::invalid_argument("Inconsistent mesh array dimensions.");}
     py::array_t<double> closure_errors(n_cells);
     py::array_t<double> compactness(n_cells);
@@ -266,23 +331,23 @@ py::tuple compute_cell_quality(
         const auto p = owners(f);
         const auto n = neighbours(f);
         // Validate owner and neighbour indices
-        validate_face_connectivity(p, n, n_cells);
+        validate_face_ownership(p, n, n_cells);
         const double area = areas(f);
-        if (!std::isfinite(area) || area <= 0.0) 
+        if (!std::isfinite(area) || area <= 0.0)
         {throw std::invalid_argument("Invalid face measure."); }
         // Accumulate scalar face measures
         compactness_result(p) += area;
-        if (n >= 0) 
+        if (n >= 0)
         {compactness_result(n) += area;}
         // Accumulate outward face area vectors
         for (py::ssize_t i = 0; i < dimension; ++i) {
             const double component = area_vectors(f, i);
-            if (!std::isfinite(component)) 
+            if (!std::isfinite(component))
             {throw std::invalid_argument("Invalid face area vector.");}
             // Global face orientation follows the owner
             area_vector_sums[p * dimension + i] += component;
             // The neighbour uses the opposite orientation
-            if (n >= 0) 
+            if (n >= 0)
             {area_vector_sums[n * dimension + i] -= component;}
         }
     }
@@ -291,11 +356,11 @@ py::tuple compute_cell_quality(
     for (py::ssize_t c = 0; c < n_cells; ++c) {
         const double volume = volumes(c);
         const double total_area = compactness_result(c);
-        if (!std::isfinite(volume) || volume <= 0.0 || !std::isfinite(total_area) || total_area <= 0.0) 
+        if (!std::isfinite(volume) || volume <= 0.0 || !std::isfinite(total_area) || total_area <= 0.0)
         {throw std::invalid_argument("Invalid cell geometry.");}
         // Cell closure
         double closure_squared = 0.0;
-        for (py::ssize_t i = 0; i < dimension; ++i) 
+        for (py::ssize_t i = 0; i < dimension; ++i)
         {
             // Normalise by the total boundary measure to obtain a dimensionless, scale-independent closure error
             const double component = area_vector_sums[c * dimension + i] / total_area;
@@ -304,9 +369,9 @@ py::tuple compute_cell_quality(
         closure_result(c) = std::sqrt(closure_squared);
         // Cell compactness
         // Normalise the cell measure by its boundary measure to obtain a dimensionless, scale-independent compactness
-        if (dimension == 2) 
-        {compactness_result(c) = 4.0 * pi * (volume / total_area) / total_area;} 
-        else 
+        if (dimension == 2)
+        {compactness_result(c) = 4.0 * pi * (volume / total_area) / total_area;}
+        else
         {
             const double ratio = (volume / total_area) / std::sqrt(total_area);
             compactness_result(c) = 36.0 * pi * ratio * ratio;
@@ -326,18 +391,15 @@ py::tuple compute_face_shape_quality(
 )
 {
     using namespace mathematics;
-
     auto vertices = points.unchecked<2>();
     auto connectivity = face_connectivity.unchecked<1>();
     auto offsets = face_offsets.unchecked<1>();
     auto areas = face_areas.unchecked<1>();
     auto centres = face_centres.unchecked<2>();
     auto normals = face_normals.unchecked<2>();
-
     const auto n_points = vertices.shape(0);
     const auto dimension = vertices.shape(1);
     const auto n_faces = areas.shape(0);
-
     validate_dimension(dimension);
     if (n_points <= 0 || n_faces <= 0)
     {throw std::invalid_argument("Empty mesh geometry.");}
@@ -345,15 +407,8 @@ py::tuple compute_face_shape_quality(
         centres.shape(1) != dimension || normals.shape(1) != dimension ||
         offsets.shape(0) - 1 != n_faces)
     {throw std::invalid_argument("Inconsistent mesh array dimensions.");}
-    validate_face_shape_connectivity(face_connectivity, face_offsets, n_points, dimension);
-    for (py::ssize_t p = 0; p < n_points; ++p)
-    {
-        for (py::ssize_t d = 0; d < dimension; ++d)
-        {
-            if (!std::isfinite(vertices(p, d)))
-            {throw std::invalid_argument("Invalid point coordinates.");}
-        }
-    }
+    validate_points(points);
+    validate_face_connectivity(face_connectivity, face_offsets, n_points, dimension);
     py::array_t<double> planarity_errors(n_faces);
     py::array_t<double> convexity_errors(n_faces);
     auto planarity_result = planarity_errors.mutable_unchecked<1>();
@@ -373,49 +428,43 @@ py::tuple compute_face_shape_quality(
     // Two-dimensional faces are line segments.
     if (dimension == 2)
     {return py::make_tuple(planarity_errors, convexity_errors);}
-    // Reuse edge storage across polygonal faces.
+    // Reuse vertex and edge storage across polygonal faces.
     std::vector<Vector<3>> unit_edges;
+    std::vector<Vector<3>> face_vertices;
     for (py::ssize_t f = 0; f < n_faces; ++f)
     {
         const auto start = offsets(f);
         const auto count = offsets(f + 1) - start;
         // Non-degenerate triangular faces are planar and convex.
         if (count == 3) {continue;}
-        const Vector<3> centre = {centres(f, 0), centres(f, 1), centres(f, 2)};
         const Vector<3> normal = {normals(f, 0), normals(f, 1), normals(f, 2)};
-        const double characteristic_length = std::sqrt(areas(f));
-        double max_distance = 0.0;
         double convexity_error = 0.0;
         unit_edges.resize(count);
+        face_vertices.resize(count);
+        // Collect face vertices.
         for (py::ssize_t i = 0; i < count; ++i)
         {
             const auto current = connectivity(start + i);
-            const auto next = connectivity(start + (i + 1) % count);
-            const Vector<3> a = {vertices(current, 0), vertices(current, 1), vertices(current, 2)};
-            const Vector<3> b = {vertices(next, 0), vertices(next, 1), vertices(next, 2)};
-            // Face planarity.
-            const double distance = std::abs(compensated_dot_product(a - centre, normal));
-            if (!std::isfinite(distance))
-            {throw std::invalid_argument("Invalid face planarity distance.");}
-            max_distance = std::max(max_distance, distance);
-            // Normalise edges before calculating turning measures.
-            const auto edge = b - a;
+            face_vertices[i] = {vertices(current, 0), vertices(current, 1), vertices(current, 2)};
+        }
+        // Normalise edges before calculating turning measures.
+        for (py::ssize_t i = 0; i < count; ++i)
+        {
+            const auto edge = face_vertices[(i + 1) % count] - face_vertices[i];
             const double length = vector_norm(edge);
-            if (!std::isfinite(length) || length <= 0.0)
-            {throw std::invalid_argument("Invalid face edge length.");}
+            if (!std::isfinite(length) || length <= 0.0) {throw std::invalid_argument("Invalid face edge length.");}
             unit_edges[i] = edge / length;
         }
-        planarity_result(f) = max_distance / characteristic_length;
-        if (!std::isfinite(planarity_result(f)))
-        {throw std::invalid_argument("Invalid face planarity error.");}
+        // Face planarity.
+        if (is_axis_aligned_planar(face_vertices))
+            {planarity_result(f) = 0.0;}
+        else
+            {planarity_result(f) = compute_robust_face_planarity(face_vertices);}
         // Negative turning measures indicate concavity.
         for (py::ssize_t i = 0; i < count; ++i)
         {
-            const double turning_measure = dot_product(
-                cross_product(unit_edges[i], unit_edges[(i + 1) % count]), normal
-            );
-            if (!std::isfinite(turning_measure))
-            {throw std::invalid_argument("Invalid face turning measure.");}
+            const double turning_measure = dot_product(cross_product(unit_edges[i], unit_edges[(i + 1) % count]), normal);
+            if (!std::isfinite(turning_measure)) {throw std::invalid_argument("Invalid face turning measure.");}
             convexity_error = std::max(convexity_error, -turning_measure);
         }
         convexity_result(f) = convexity_error;
@@ -450,31 +499,9 @@ py::tuple compute_geometric_degeneracy(
     {throw std::invalid_argument("Empty mesh geometry.");}
     if (co.shape(0) - 1 != n_cells || fo.shape(0) - 1 != n_faces)
     {throw std::invalid_argument("Inconsistent mesh array dimensions.");}
-    if (co(0) != 0 || co(n_cells) != ci.shape(0))
-    {throw std::invalid_argument("Invalid cell offsets.");}
-    for (py::ssize_t c = 0; c < n_cells; ++c)
-    {
-        const auto start = co(c);
-        const auto end = co(c + 1);
-        if (start < 0 || end < start || end > ci.shape(0))
-        {throw std::invalid_argument("Invalid cell connectivity range.");}
-        if (end - start < dimension + 1)
-        {throw std::invalid_argument("Invalid cell vertex count.");}
-    }
-    for (py::ssize_t i = 0; i < ci.shape(0); ++i)
-    {
-        if (ci(i) < 0 || ci(i) >= n_points)
-        {throw std::invalid_argument("Invalid cell point index.");}
-    }
-    validate_face_shape_connectivity(face_connectivity, face_offsets, n_points, dimension);
-    for (py::ssize_t i = 0; i < n_points; ++i)
-    {
-        for (py::ssize_t d = 0; d < dimension; ++d)
-        {
-            if (!std::isfinite(coordinates(i, d)))
-            {throw std::invalid_argument("Invalid point coordinates.");}
-        }
-    }
+    validate_points(points);
+    validate_connectivity(cell_connectivity, cell_offsets, n_points, dimension + 1);
+    validate_face_connectivity(face_connectivity, face_offsets, n_points, dimension);
     py::array_t<double> cell_ratios(n_cells);
     py::array_t<double> face_ratios(n_faces);
     auto cr = cell_ratios.mutable_unchecked<1>();
@@ -506,7 +533,6 @@ py::array_t<double> compute_cell_aspect_ratio(
     auto fo = face_offsets.unchecked<1>();
     auto cfi = cell_face_connectivity.unchecked<1>();
     auto cfo = cell_face_offsets.unchecked<1>();
-
     const auto dimension = coordinates.shape(1);
     const auto n_points = coordinates.shape(0);
     const auto n_faces = fo.shape(0) - 1;
@@ -514,54 +540,34 @@ py::array_t<double> compute_cell_aspect_ratio(
     validate_dimension(dimension);
     if (n_points <= 0 || n_faces <= 0 || n_cells <= 0)
     {throw std::invalid_argument("Empty mesh geometry.");}
-    validate_face_shape_connectivity(face_connectivity, face_offsets, n_points, dimension);
-    // Validate cell-face connectivity.
-    if (cfo(0) != 0 || cfo(n_cells) != cfi.shape(0))
-    {throw std::invalid_argument("Invalid cell-face offsets.");}
-    for (py::ssize_t c = 0; c < n_cells; ++c)
-    {
-        const auto start = cfo(c);
-        const auto end = cfo(c + 1);
-        if (start < 0 || end < start || end > cfi.shape(0))
-        {throw std::invalid_argument("Invalid cell-face connectivity range.");}
-        if (end - start < dimension + 1)
-        {throw std::invalid_argument("Invalid cell face count.");}
-    }
-    for (py::ssize_t i = 0; i < cfi.shape(0); ++i)
-    {
-        if (cfi(i) < 0 || cfi(i) >= n_faces)
-        {throw std::invalid_argument("Invalid cell face index.");}
-    }
-    // Validate point coordinates.
-    for (py::ssize_t i = 0; i < n_points; ++i)
-    {
-        for (py::ssize_t d = 0; d < dimension; ++d)
-        {
-            if (!std::isfinite(coordinates(i, d)))
-            {throw std::invalid_argument("Invalid point coordinates.");}
-        }
-    }
-    std::vector<double> min_lengths(n_faces);
-    std::vector<double> max_lengths(n_faces);
+    validate_points(points);
+    validate_face_connectivity(face_connectivity, face_offsets, n_points, dimension);
+    validate_connectivity(cell_face_connectivity, cell_face_offsets, n_faces, dimension + 1);
+    using namespace mathematics;
+    std::vector<ScaledNorm> min_lengths(n_faces);
+    std::vector<ScaledNorm> max_lengths(n_faces);
     // Compute edge length extrema for each face.
     if (dimension == 2)
-    {compute_face_edge_extrema<2>(coordinates, fi, fo, min_lengths, max_lengths);}
+        {compute_face_edge_extrema<2>(coordinates, fi, fo, min_lengths, max_lengths);}
     else
-    {compute_face_edge_extrema<3>(coordinates, fi, fo, min_lengths, max_lengths);}
+        {compute_face_edge_extrema<3>(coordinates, fi, fo, min_lengths, max_lengths);}
     py::array_t<double> aspect_ratios(n_cells);
     auto ratios = aspect_ratios.mutable_unchecked<1>();
     // Aggregate face edge extrema for each cell.
     for (py::ssize_t c = 0; c < n_cells; ++c)
     {
-        double min_length = std::numeric_limits<double>::infinity();
-        double max_length = 0.0;
+        ScaledNorm min_length{0.5, std::numeric_limits<int>::max()};
+        ScaledNorm max_length{0.0, 0};
         for (auto i = cfo(c); i < cfo(c + 1); ++i)
         {
             const auto face = cfi(i);
             min_length = std::min(min_length, min_lengths[face]);
             max_length = std::max(max_length, max_lengths[face]);
         }
-        const double ratio = max_length / min_length;
+        // Restore the combined exponent only after division.
+        const double ratio_mantissa = max_length.mantissa / min_length.mantissa;
+        const int ratio_exponent = max_length.exponent - min_length.exponent;
+        const double ratio = std::ldexp(ratio_mantissa, ratio_exponent);
         if (!std::isfinite(ratio) || ratio < 1.0)
         {throw std::invalid_argument("Invalid cell aspect ratio.");}
         ratios(c) = ratio;

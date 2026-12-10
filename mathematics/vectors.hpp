@@ -10,6 +10,7 @@ namespace mathematics
     ////////// Definitions //////////
     template <std::size_t Dimension>
     using Vector = std::array<double, Dimension>;
+    struct ScaledNorm {double mantissa; int exponent;};
     inline constexpr int kronecker_delta[3][3] = 
     {
         {1, 0, 0},
@@ -81,6 +82,15 @@ namespace mathematics
     Vector<D> operator-(Vector<D> a)
     {return a *= -1.0;}
 
+    ////////// Scaled Norm Comparison //////////
+    inline bool operator<(const ScaledNorm& a, const ScaledNorm& b)
+    {
+        if (a.mantissa == 0.0) {return b.mantissa > 0.0;}
+        if (b.mantissa == 0.0) {return false;}
+        if (a.exponent != b.exponent) {return a.exponent < b.exponent;}
+        return a.mantissa < b.mantissa;
+    }
+
 
     ////////// Vector Products //////////
     template <std::size_t D>
@@ -148,6 +158,35 @@ namespace mathematics
         for (const auto component : a)
         {magnitude = std::hypot(magnitude, component);}
         return magnitude;
+    }
+
+    // Compute a vector norm without restoring its original scale.
+    template <std::size_t D>
+    ScaledNorm scaled_vector_norm(const Vector<D>& a)
+    {
+        double maximum = 0.0;
+        for (const auto component : a)
+        {
+            if (!std::isfinite(component))
+            {throw std::invalid_argument("Invalid vector component.");}
+            const double magnitude = std::abs(component);
+            if (magnitude > maximum)
+            {maximum = magnitude;}
+        }
+        if (maximum == 0.0) {return {0.0, 0};}
+        int exponent = 0;
+        std::frexp(maximum, &exponent);
+        double squared_norm = 0.0;
+        // Scale components before squaring.
+        for (const auto component : a)
+        {
+            const double scaled = std::ldexp(component, -exponent);
+            squared_norm += scaled * scaled;
+        }
+        const double magnitude = std::sqrt(squared_norm);
+        int correction = 0;
+        const double mantissa = std::frexp(magnitude, &correction);
+        return {mantissa, exponent + correction};
     }
 
     template <std::size_t D>
