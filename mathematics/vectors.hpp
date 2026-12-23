@@ -1,8 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 
 namespace mathematics
@@ -11,7 +13,9 @@ namespace mathematics
     template <std::size_t Dimension>
     using Vector = std::array<double, Dimension>;
     struct ScaledNorm {double mantissa; int exponent;};
-    inline constexpr int kronecker_delta[3][3] = 
+    template <std::size_t D>
+    struct ScaledDisplacement {Vector<D> vector; int exponent;};
+    inline constexpr int kronecker_delta[3][3] =
     {
         {1, 0, 0},
         {0, 1, 0},
@@ -101,7 +105,7 @@ namespace mathematics
         {result += a[i] * b[i];}
         return result;
     }
-    
+
 
     // Compensated dot product.
     template <std::size_t D>
@@ -141,7 +145,7 @@ namespace mathematics
     // Vector cross product in three dimensions.
     inline Vector<3> cross_product(const Vector<3>& a, const Vector<3>& b)
     {
-        return 
+        return
         {
             difference_of_products(a[1], b[2], a[2], b[1]),
             difference_of_products(a[2], b[0], a[0], b[2]),
@@ -192,8 +196,65 @@ namespace mathematics
     template <std::size_t D>
     Vector<D> normalise_vector(const Vector<D>& a)
     {
-        const double magnitude = vector_norm(a);
-        if (!std::isfinite(magnitude) || magnitude <= 0.0) {throw std::domain_error("Invalid vector magnitude.");}
-        return a / magnitude;
+        const auto length = scaled_vector_norm(a);
+        if (length.mantissa == 0.0)
+        {throw std::domain_error("Invalid vector magnitude.");}
+        Vector<D> result{};
+        for (std::size_t i = 0; i < D; ++i)
+        {result[i] = std::ldexp(a[i], -length.exponent) / length.mantissa;}
+        return result;
+    }
+
+
+    ////////// Scaled Displacement //////////
+    template <std::size_t D>
+    ScaledDisplacement<D> scaled_displacement(const Vector<D>& a, const Vector<D>& b) // Calculate b - a without restoring the physical displacement scale.
+    {
+        Vector<D> differences{};
+        std::array<int, D> exponents{};
+        int common_exponent = std::numeric_limits<int>::min();
+        // Calculate each displacement component independently.
+        for (std::size_t d = 0; d < D; ++d)
+        {
+            if (!std::isfinite(a[d]) || !std::isfinite(b[d]))
+            {throw std::invalid_argument("Invalid vector component.");}
+            if (a[d] == b[d])
+            {continue;}
+            const double scale = std::max(std::abs(a[d]), std::abs(b[d]));
+            int exponent = 0;
+            std::frexp(scale, &exponent);
+            const double difference = std::ldexp(b[d], -exponent) - std::ldexp(a[d], -exponent);
+            if (difference == 0.0)
+            {continue;}
+            int difference_exponent = 0;
+            differences[d] = std::frexp(difference, &difference_exponent);
+            exponents[d] = exponent + difference_exponent;
+            common_exponent = std::max(common_exponent, exponents[d]);
+        }
+        // Return a zero displacement for coincident points.
+        if (common_exponent == std::numeric_limits<int>::min())
+        {return {Vector<D>{}, 0};}
+        // Restore components to a common displacement scale.
+        Vector<D> displacement{};
+        for (std::size_t d = 0; d < D; ++d)
+        {
+            if (differences[d] != 0.0)
+            {
+                displacement[d] = std::ldexp(differences[d], exponents[d] - common_exponent);
+            }
+        }
+        return {displacement, common_exponent};
+    }
+
+    ////////// Scaled Distance //////////
+    template <std::size_t D>
+    ScaledNorm scaled_distance(const Vector<D>& a, const Vector<D>& b) // Calculate the Euclidean distance without restoring its physical scale.
+    {
+        const auto displacement = scaled_displacement(a, b);
+        auto length = scaled_vector_norm(displacement.vector);
+        if (length.mantissa == 0.0)
+        {return {0.0, 0};}
+        length.exponent += displacement.exponent;
+        return length;
     }
 }

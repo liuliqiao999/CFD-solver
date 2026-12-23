@@ -13,7 +13,8 @@ py::tuple compute_cell_geometry(
     py::array_t<py::ssize_t, py::array::c_style> cell_face_connectivity,
     py::array_t<py::ssize_t, py::array::c_style> cell_face_offsets,
     py::array_t<py::ssize_t, py::array::c_style> owner,
-    py::array_t<py::ssize_t, py::array::c_style> neighbour
+    py::array_t<py::ssize_t, py::array::c_style> neighbour,
+    bool strict_geometry = false
 );
 
 py::tuple compute_face_geometry(

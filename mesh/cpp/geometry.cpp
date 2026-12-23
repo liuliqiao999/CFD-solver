@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <unordered_map>
+#include <algorithm>
 
 namespace
 {
@@ -68,7 +70,8 @@ namespace
         const py::array_t<py::ssize_t, py::array::c_style>& cell_face_connectivity,
         const py::array_t<py::ssize_t, py::array::c_style>& cell_face_offsets,
         const py::array_t<py::ssize_t, py::array::c_style>& owner,
-        const py::array_t<py::ssize_t, py::array::c_style>& neighbour
+        const py::array_t<py::ssize_t, py::array::c_style>& neighbour,
+        bool strict_geometry
     )
     {
         const auto coordinates = points.unchecked<2>();
@@ -89,6 +92,54 @@ namespace
         {
             const auto vertex_start = cell_positions(c);
             const auto vertex_end = cell_positions(c + 1);
+            // Collect the original cell coordinates.
+            std::vector<Vector<D>> vertices;
+            vertices.reserve(vertex_end - vertex_start);
+            for (auto i = vertex_start; i < vertex_end; ++i)
+            {vertices.push_back(get_point<D>(coordinates, cell_vertices(i)));}
+            // Validate the geometric cell boundary.
+            if constexpr (D == 2)
+            {validate_simple_polygon(vertices);}
+            else
+            {
+                if (!strict_geometry)
+                {validate_distinct_vertices(vertices);}
+                else
+                {
+                    // Map global point IDs to cell-local point IDs.
+                    std::unordered_map<py::ssize_t, std::size_t> local_indices;
+                    local_indices.reserve(vertices.size());
+                    for (auto i = vertex_start; i < vertex_end; ++i)
+                    {local_indices.emplace(cell_vertices(i),static_cast<std::size_t>(i - vertex_start));}
+                    // Collect cell-local face connectivity.
+                    std::vector<std::vector<std::size_t>> faces;
+                    const auto face_start = cell_face_positions(c);
+                    const auto face_end = cell_face_positions(c + 1);
+                    faces.reserve(face_end - face_start);
+                    for (auto i = face_start; i < face_end; ++i)
+                    {
+                        const auto f = cell_faces(i);
+                        const auto start = face_positions(f);
+                        const auto end = face_positions(f + 1);
+                        std::vector<std::size_t> face;
+                        face.reserve(end - start);
+                        for (auto j = start; j < end; ++j)
+                        {
+                            const auto global_index = face_vertices(j);
+                            const auto iterator = local_indices.find(global_index);
+                            if (iterator == local_indices.end())
+                            {throw std::invalid_argument("Face vertex does not belong to cell.");}
+                            face.push_back(iterator->second);
+                        }
+                        // Restore the cell-relative face orientation.
+                        if (owners(f) != c)
+                        {std::reverse(face.begin(), face.end());}
+                        faces.push_back(std::move(face));
+                    }
+                    // Validate the complete polyhedral surface.
+                    validate_polyhedron_surface(vertices, faces);
+                }
+            }
             // Scale each coordinate axis independently.
             const auto exponents = geometry_scaling_exponents<D>(vertex_start, vertex_end,[&](auto i, std::size_t j){return coordinates(cell_vertices(i), j);});
             int measure_exponent = 0;
@@ -173,14 +224,9 @@ namespace
                 const auto centre = grow_expansion(weighted_centre[j], reference[j]);
                 double coordinate = 0.0;
                 try
-                    {
-                        coordinate = estimate_scaled_expansion({centre, exponents[j]});
-                    }
+                {coordinate = estimate_scaled_expansion({centre, exponents[j]});}
                 catch (const std::underflow_error&)
-                    {
-                        // A centroid coordinate may legitimately round to zero.
-                        coordinate = 0.0;
-                    }
+                {coordinate = 0.0;}// A centroid coordinate may legitimately round to zero.
                 if (!std::isfinite(coordinate))
                 {throw std::invalid_argument("Invalid cell centre at cell " + std::to_string(c) + ".");}
                 centres(c, j) = coordinate;
@@ -214,15 +260,21 @@ namespace
         {
             const auto start = face_positions(f);
             const auto end = face_positions(f + 1);
-            // Scale each coordinate axis independently.
-            const auto exponents = geometry_scaling_exponents<D>(start, end, [&](auto i, std::size_t j)
-            {return coordinates(face_vertices(i), j);});
+            // Collect the original face coordinates.
             std::vector<Vector<D>> vertices;
             vertices.reserve(end - start);
             for (auto i = start; i < end; ++i)
-            {
-                vertices.push_back(scale_coordinates(get_point<D>(coordinates, face_vertices(i)), exponents));
-            }
+            {vertices.push_back(get_point<D>(coordinates, face_vertices(i)));}
+            // Validate the geometric face.
+            if constexpr (D == 2)
+            {validate_distinct_vertices(vertices);}
+            else
+            {validate_simple_polygon(vertices);}
+            // Scale each coordinate axis independently.
+            const auto exponents = geometry_scaling_exponents<D>(start, end, [&](auto i, std::size_t j){return coordinates(face_vertices(i), j);});
+            // Scale the validated coordinates.
+            for (auto& vertex : vertices)
+            {vertex = scale_coordinates(vertex, exponents);}
             const auto& a = vertices.front();
             const auto area_exponents = area_vector_exponents(exponents);
             ExpansionVector<D> total_area_vector;
@@ -238,99 +290,73 @@ namespace
                 simplex_vectors.push_back(std::move(edge_vector));
                 // Calculate the edge midpoint.
                 for (std::size_t j = 0; j < D; ++j)
-                {
-                    centre[j] = grow_expansion(make_expansion(a[j]), vertices[1][j]);
-                }
+                {centre[j] = grow_expansion(make_expansion(a[j]), vertices[1][j]);}
             }
             else if constexpr (D == 3)
             {
                 // Fan triangulation using exact coordinate differences.
-                auto fan = compute_fan_area_vectors(vertices.size(), [&](std::size_t i)
-                    {
-                        return expansion_vector_difference(vertices[i], a);
-                    }
-                );
+                auto fan = compute_fan_area_vectors(vertices.size(), [&](std::size_t i) {return expansion_vector_difference(vertices[i], a);});
                 simplex_vectors = std::move(fan.simplex_vectors);
                 total_area_vector = std::move(fan.total_area_vector);
             }
             // Determine a common physical area-vector scale.
             const int common_exponent = common_vector_exponent(simplex_vectors, area_exponents);
-            // Calculate the area in normalised physical coordinates.
-            const auto [simplex_areas, total_area] = compute_normalised_simplex_areas(simplex_vectors, area_exponents, common_exponent, 1.0);
-            const double area = estimate_expansion(total_area);
-            if (!std::isfinite(area) || area <= 0.0)
-            {
-                throw std::invalid_argument("Invalid scaled face area at face " + std::to_string(f) + ".");
-            }
-            // Calculate the normal before restoring the physical scale.
+            // Calculate the normalised total area vector.
             const auto scaled_area_vector = normalise_expansion_vector(total_area_vector, area_exponents, common_exponent);
             const double magnitude = vector_norm(scaled_area_vector);
             if (!std::isfinite(magnitude) || magnitude <= 0.0)
-            {
-                throw std::invalid_argument("Invalid scaled face area vector at face " + std::to_string(f) + ".");
-            }
+            {throw std::invalid_argument("Invalid scaled face area vector at face " + std::to_string(f) + ".");}
+            // Calculate the unit normal.
             const auto normal = scaled_area_vector / magnitude;
+            // Calculate signed simplex areas.
+            const auto [simplex_areas, total_area] = compute_normalised_signed_simplex_areas(simplex_vectors, area_exponents, common_exponent, normal, 1.0);
+            // Validate the total signed area.
+            const double area = estimate_expansion(total_area);
+            if (!std::isfinite(area) || area <= 0.0)
+            {throw std::invalid_argument("Invalid scaled face area at face " + std::to_string(f) + ".");}
+            // Calculate the face centroid.
             if constexpr (D == 3)
             {
                 ExpansionVector<D> weighted_centre;
-                // Calculate the centroid using normalised area weights.
                 for (std::size_t i = 0; i < simplex_areas.size(); ++i)
                 {
                     const double weight = simplex_areas[i] / area;
                     const auto offset = ((vertices[i + 1] - a) + (vertices[i + 2] - a)) / 3.0;
                     for (std::size_t j = 0; j < D; ++j)
-                    {
-                        weighted_centre[j] = grow_expansion(weighted_centre[j], weight * offset[j]);
-                    }
+                    {weighted_centre[j] = grow_expansion(weighted_centre[j], weight * offset[j]);}
                 }
                 for (std::size_t j = 0; j < D; ++j)
                 {
-                    centre[j] = grow_expansion(weighted_centre[j],a[j]);
+                    centre[j] = grow_expansion(weighted_centre[j], a[j]);
                 }
             }
             // Apply the deferred factor of one half in three dimensions.
             constexpr unsigned int area_divisor = (D == 3) ? 2 : 1;
             double physical_area = 0.0;
             try
-                {
-                    physical_area = estimate_scaled_expansion({total_area, common_exponent}, area_divisor);
-                }
+            {physical_area = estimate_scaled_expansion({total_area, common_exponent}, area_divisor);}
             catch (const std::underflow_error&)
-                {
-                    throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + ".");
-                }
+            {throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + ".");}
             catch (const std::overflow_error&)
-                {
-                    throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + ".");
-                }
+            {throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + ".");}
             if (!std::isfinite(physical_area) || physical_area <= 0.0)
-                {
-                    throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + "." );
-                }
+            {throw std::invalid_argument("Invalid face area at face " + std::to_string(f) + "." );}
             // Restore the physical area vector with a single rounding.
             Vector<D> physical_area_vector{};
             bool nonzero_area_vector = false;
             for (std::size_t j = 0; j < D; ++j)
             {
                 try
-                {
-                    physical_area_vector[j] = estimate_scaled_expansion({total_area_vector[j], area_exponents[j]},area_divisor);
-                }
+                {physical_area_vector[j] = estimate_scaled_expansion({total_area_vector[j], area_exponents[j]},area_divisor);}
                 catch (const std::underflow_error&)
-                {
-                    physical_area_vector[j] = 0.0;
-                }
+                {physical_area_vector[j] = 0.0;}
                 if (!std::isfinite(physical_area_vector[j]))
-                {
-                    throw std::invalid_argument("Invalid face area vector at face " + std::to_string(f) + ".");
-                }
+                {throw std::invalid_argument("Invalid face area vector at face " + std::to_string(f) + ".");}
                 if (physical_area_vector[j] != 0.0)
-                    {nonzero_area_vector = true;}
+                {nonzero_area_vector = true;}
             }
             if (!nonzero_area_vector)
-            {
-                throw std::invalid_argument("Unrepresentable face area vector at face " + std::to_string(f) + ".");
-            }
+            {throw std::invalid_argument("Unrepresentable face area vector at face " + std::to_string(f) + ".");}
             areas(f) = physical_area;
             // Restore the physical centroid coordinates.
             constexpr unsigned int centre_divisor = (D == 2) ? 2 : 1;
@@ -338,18 +364,11 @@ namespace
             {
                 double coordinate = 0.0;
                 try
-                {
-                    coordinate = estimate_scaled_expansion({centre[j], exponents[j]}, centre_divisor);
-                }
+                {coordinate = estimate_scaled_expansion({centre[j], exponents[j]}, centre_divisor);}
                 catch (const std::underflow_error&)
-                {
-                    // A centroid coordinate may legitimately round to zero.
-                    coordinate = 0.0;
-                }
+                {coordinate = 0.0;}// A centroid coordinate may legitimately round to zero.
                 if (!std::isfinite(coordinate))
-                {
-                    throw std::invalid_argument("Invalid face centre at face " +std::to_string(f) + ".");
-                }
+                {throw std::invalid_argument("Invalid face centre at face " +std::to_string(f) + ".");}
                 centres(f, j) = coordinate;
                 area_vectors(f, j) = physical_area_vector[j];
                 normals(f, j) = normal[j];
@@ -370,20 +389,27 @@ py::tuple compute_cell_geometry(
     py::array_t<py::ssize_t, py::array::c_style> cell_face_connectivity,
     py::array_t<py::ssize_t, py::array::c_style> cell_face_offsets,
     py::array_t<py::ssize_t, py::array::c_style> owner,
-    py::array_t<py::ssize_t, py::array::c_style> neighbour
+    py::array_t<py::ssize_t, py::array::c_style> neighbour,
+    bool strict_geometry
 )
 {
+    // Validate point coordinates.
     validate_points(points);
     const auto dimension = points.shape(1);
     const auto n_points = points.shape(0);
-    validate_connectivity(cell_connectivity, cell_offsets, n_points, dimension + 1);
-    validate_face_connectivity(face_connectivity, face_offsets, n_points, dimension);
-    const auto n_cells = cell_offsets.size() - 1;
-    const auto n_faces = face_offsets.size() - 1;
-    validate_connectivity(cell_face_connectivity, cell_face_offsets, n_faces, dimension + 1);
-    if (cell_face_offsets.size() != cell_offsets.size())
-    {throw std::invalid_argument("Inconsistent cell connectivity sizes.");}
-    validate_face_ownership(owner, neighbour, n_cells, n_faces);
+    // Validate mesh connectivity and owner-neighbour consistency.
+    validate_cell_face_connectivity(
+        cell_connectivity,
+        cell_offsets,
+        face_connectivity,
+        face_offsets,
+        cell_face_connectivity,
+        cell_face_offsets,
+        owner,
+        neighbour,
+        n_points,
+        dimension
+    );
     // Dispatch to the corresponding spatial dimension.
     if (dimension == 2)
     {
@@ -396,7 +422,8 @@ py::tuple compute_cell_geometry(
             cell_face_connectivity,
             cell_face_offsets,
             owner,
-            neighbour
+            neighbour,
+            strict_geometry
         );
     }
     return compute_cell_geometry_impl<3>(
@@ -408,7 +435,8 @@ py::tuple compute_cell_geometry(
         cell_face_connectivity,
         cell_face_offsets,
         owner,
-        neighbour
+        neighbour,
+        strict_geometry
     );
 }
 py::tuple compute_face_geometry(
@@ -423,8 +451,6 @@ py::tuple compute_face_geometry(
     validate_face_connectivity( face_connectivity, face_offsets, n_points, dimension);
     // Dispatch to the corresponding spatial dimension.
     if (dimension == 2)
-    {
-        return compute_face_geometry_impl<2>(points, face_connectivity, face_offsets);
-    }
+    {return compute_face_geometry_impl<2>(points, face_connectivity, face_offsets);}
     return compute_face_geometry_impl<3>(points, face_connectivity, face_offsets);
 }

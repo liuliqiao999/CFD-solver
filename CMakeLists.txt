@@ -24,12 +24,15 @@ pybind11_add_module(_mesh_backend
     mesh/cpp/bindings.cpp
     mesh/cpp/geometry.cpp
     mesh/cpp/geometry.hpp
+    mesh/cpp/topology.cpp
+    mesh/cpp/topology.hpp
     mesh/cpp/quality.cpp
     mesh/cpp/quality.hpp
     mesh/cpp/validation.hpp
     mesh/cpp/geometry_kernels.hpp
     mathematics/vectors.hpp
     mathematics/precision.hpp
+    mathematics/predicates.hpp
 )
 
 target_include_directories(_mesh_backend PRIVATE
