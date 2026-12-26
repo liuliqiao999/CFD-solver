@@ -5,10 +5,12 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <cmath>
 
 #include "topology.hpp"
 #include "quality.hpp"
 #include "geometry.hpp"
+#include "geometry_kernels.hpp"
 
 namespace py = pybind11;
 namespace
@@ -128,5 +130,28 @@ PYBIND11_MODULE(_mesh_backend, m) {
         py::arg("face_offsets").noconvert(),
         py::arg("cell_face_connectivity").noconvert(),
         py::arg("cell_face_offsets").noconvert()
+    );
+        m.def(
+        "validate_simple_polygon",
+        [](const py::array_t<double, py::array::c_style>& points)
+        {
+            if (points.ndim() != 2 || points.shape(1) != 2)
+            throw py::value_error("Polygon vertices must have shape (N, 2).");
+            if (points.shape(0) < 3)
+            throw py::value_error("A polygon requires at least three vertices.");
+            auto data = points.unchecked<2>();
+            std::vector<mathematics::Vector<2>> vertices;
+            vertices.reserve(points.shape(0));
+            for (py::ssize_t i = 0; i < points.shape(0); ++i)
+            {
+                const double x = data(i, 0);
+                const double y = data(i, 1);
+                if (!std::isfinite(x) || !std::isfinite(y))
+                throw py::value_error("Polygon coordinates must be finite.");
+                vertices.push_back({x, y});
+            }
+            mesh_geometry::validate_simple_polygon<2>(vertices);
+        },
+        py::arg("vertices").noconvert()
     );
 }

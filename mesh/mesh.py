@@ -478,7 +478,10 @@ class Mesh:
             if values.shape != (expected_count,):
                 raise ValueError(f"Invalid quality metric array: {metric}.")
             # Evaluate individual quality metrics
-            result = evaluate_quality_metric(values, criterion, threshold)
+            if (metric == "face_skewness" and ("internal_face_skewness" in configured_thresholds or "boundary_face_skewness" in configured_thresholds)):
+                result = evaluate_face_skewness(values, self.internal_faces, self.boundary_faces, configured_thresholds)
+            else:
+                result = evaluate_quality_metric(values, criterion, threshold)
             assessment[entity][metric] = result
             # Combine problematic indices without double counting
             indices = result["problematic_indices"]
@@ -537,8 +540,9 @@ def configure_mesh_quality_thresholds(thresholds = None):
         return configured_thresholds
     if not isinstance(thresholds, dict):
         raise TypeError("Mesh quality thresholds must be a dictionary.")
+    regional_metrics = ("internal_face_skewness", "boundary_face_skewness")
     for metric, threshold in thresholds.items():
-        if metric not in mesh_quality_metrics:
+        if (metric not in mesh_quality_metrics and metric not in regional_metrics):
             raise ValueError(f"Unknown mesh quality metric: {metric}.")
         validate_quality_threshold(threshold)
         configured_thresholds[metric] = threshold
@@ -587,6 +591,32 @@ def evaluate_quality_metric(values, criterion, threshold = None):
         "problematic_indices": problematic_indices,
         "failure_ratio": failure_ratio
     }
+
+def evaluate_face_skewness(values, internal_faces, boundary_faces, thresholds):
+    # Preserve global skewness statistics.
+    result = evaluate_quality_metric(values, "maximum", None)
+    default_threshold = thresholds["face_skewness"]
+    regions = {"internal": internal_faces, "boundary": boundary_faces}
+    regional_results = {}
+    regional_thresholds = {}
+    index_fields = ("failed_indices", "non_finite_indices", "problematic_indices")
+    for region, face_indices in regions.items():
+        threshold = thresholds.get(f"{region}_face_skewness", default_threshold)
+        regional_thresholds[region] = threshold
+        assessment = evaluate_quality_metric(values[face_indices], "maximum", threshold)
+        for key in index_fields: # Convert local indices to global face indices.
+            assessment[key] = face_indices[assessment[key]]
+        regional_results[region] = assessment
+    for key in index_fields: # Combine global face indices.
+        result[key] = np.union1d(regional_results["internal"][key], regional_results["boundary"][key])
+    result["failure_ratio"] = (result["problematic_indices"].size / values.size if values.size > 0 else None)
+    # A common threshold exists only when both are equal.
+    internal_threshold = regional_thresholds["internal"]
+    boundary_threshold = regional_thresholds["boundary"]
+    result["threshold"] = (internal_threshold if internal_threshold == boundary_threshold else None)
+    result["thresholds_by_region"] = regional_thresholds
+    result["regions"] = regional_results
+    return result
 
 # CSR-style Connectivity ; CSR: Compressed Sparse Row
 # for different length of connectivity combine into two arrays
