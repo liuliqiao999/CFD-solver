@@ -607,7 +607,6 @@ def generate_gmsh_mesh(
         # Resolve optional geometric patch names.
         resolved_names = (patch_names(gmsh, boundaries) if callable(patch_names) else patch_names)
         _generate_mesh(gmsh, entities, domain.dimension)
-        # Construct the common CFD mesh.
         mesh, node_tags, _ = _construct_mesh(gmsh, domain.dimension, spacing = "non_uniform", geometry = "cartesian", strict_geometry = strict_geometry)
         # Map and register boundary faces.
         boundary_mapping = _map_boundary_faces(gmsh, mesh, entities, node_tags)
