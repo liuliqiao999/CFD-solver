@@ -199,7 +199,7 @@ def _validate_mesh_size(value, name):
         raise ValueError(f"{name} must be finite and positive.")
     return value
 
-def _configure_mesh_size(gmsh, mesh_size, *, min_size = None, max_size = None, curvature_elements = 0):
+def _configure_mesh_size(gmsh, mesh_size, min_size = None, max_size = None, curvature_elements = 0):
     # Validate global target size.
     mesh_size = _validate_mesh_size(mesh_size, "mesh_size")
     # Validate minimum size.
@@ -239,7 +239,6 @@ def _configure_local_refinement(
     gmsh,
     entities,
     boundaries,
-    *,
     mesh_size,
     boundary_size,
     gradation = 0.5,

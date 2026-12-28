@@ -64,6 +64,8 @@ namespace mesh_geometry
         }
         if (!non_collinear)
         {throw std::invalid_argument("Degenerate polygon.");}
+        if (count == 3)
+        {return;}
         // Check adjacent edges for illegal overlap.
         for (std::size_t i = 0; i < count; ++i)
         {

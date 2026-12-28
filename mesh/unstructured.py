@@ -38,8 +38,8 @@ def validate_point_cloud(points):
     # Reject duplicate points.
     if np.unique(points, axis = 0).shape[0] != points.shape[0]:
         raise ValueError("Duplicate points are not allowed.")
-    normalised_points = _normalise_coordinates(points) # Normalise coordinates for numerical validation.
-    # Check numerical affine dimension without imposing additional mesh quality or aspect ratio restrictions.
+    normalised_points = _normalise_coordinates(points) # Normalise coordinates for numerical validation
+    # Check numerical affine dimension without imposing additional mesh quality or aspect ratio restrictions
     if np.linalg.matrix_rank(normalised_points[1:]) < dimension:
         raise ValueError("Point cloud is numerically geometrically degenerate.")
     return points
@@ -78,7 +78,7 @@ def triangulate(points):
     return points, cells
 
 ########## /////----------Unstructured Mesh Generation----------///// ##########
-def generate_simplex_mesh(points, *, spacing, geometry, strict_geometry = False):
+def generate_simplex_mesh(points, spacing, geometry, strict_geometry = False):
     # Generate simplex connectivity.
     points, cells = triangulate(points)
     # Determine spatial dimension.

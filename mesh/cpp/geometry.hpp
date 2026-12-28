@@ -22,3 +22,8 @@ py::tuple compute_face_geometry(
     py::array_t<py::ssize_t, py::array::c_style> face_connectivity,
     py::array_t<py::ssize_t, py::array::c_style> face_offsets
 );
+
+py::tuple compute_simplex_cell_geometry(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> cell_connectivity
+);

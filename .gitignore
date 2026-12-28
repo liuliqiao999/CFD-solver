@@ -135,6 +135,7 @@ codegen/
 /precision_test_backup.py
 /*_results.txt
 /*_benchmark.txt
+/benchmark_*.py
 
 # ==================== Temporary Files ====================
 

@@ -11,6 +11,7 @@
 #include <utility>
 #include <unordered_map>
 #include <algorithm>
+#include <array>
 
 namespace
 {
@@ -56,6 +57,73 @@ namespace
     }
 
     ////////// Cell Geometry //////////
+    template <std::size_t D>
+    py::tuple compute_simplex_cell_geometry_impl(
+        const py::array_t<double, py::array::c_style>& points,
+        const py::array_t<py::ssize_t, py::array::c_style>& cell_connectivity
+    )
+    {
+        const auto coordinates = points.unchecked<2>();
+        const auto connectivity = cell_connectivity.unchecked<1>();
+        constexpr py::ssize_t count = D + 1;
+        constexpr unsigned int divisor = (D == 2) ? 2 : 6;
+        const py::ssize_t n_cells = cell_connectivity.size() / count;
+        py::array_t<double> cell_volumes(n_cells);
+        py::array_t<double> cell_centres({n_cells, static_cast<py::ssize_t>(D)});
+        auto volumes = cell_volumes.mutable_unchecked<1>();
+        auto centres = cell_centres.mutable_unchecked<2>();
+        for (py::ssize_t c = 0; c < n_cells; ++c)
+        {
+            const auto start = c * count;
+            std::array<Vector<D>, D + 1> vertices{};
+            for (py::ssize_t i = 0; i < count; ++i)
+            {
+                const auto index = connectivity(start + i);
+                if (index < 0 || index >= points.shape(0))
+                {throw std::invalid_argument("Invalid simplex point index.");}
+                vertices[i] = get_point<D>(coordinates, index);
+            }
+            const auto exponents = geometry_scaling_exponents<D>(std::size_t{0}, std::size_t{D + 1}, [&](auto i, std::size_t j) {return vertices[i][j];});
+            int measure_exponent = 0;
+            for (const int exponent : exponents)
+            {measure_exponent += exponent;}
+            for (auto& vertex : vertices)
+            {vertex = scale_coordinates(vertex, exponents);}
+            Expansion determinant;
+            if constexpr (D == 2)
+            {determinant = signed_simplex_determinant(vertices[0], vertices[1], vertices[2]);}
+            else
+            {determinant = signed_simplex_determinant(vertices[0], vertices[1], vertices[2], vertices[3]);}
+            const double scaled_determinant = estimate_expansion(determinant);
+            if (!std::isfinite(scaled_determinant) || scaled_determinant <= 0.0)
+            {throw std::invalid_argument("Invalid simplex orientation or measure.");}
+            const double volume = estimate_scaled_expansion({determinant, measure_exponent}, divisor);
+            if (!std::isfinite(volume) || volume <= 0.0)
+            {throw std::invalid_argument("Invalid simplex volume.");}
+            volumes(c) = volume;
+            for (std::size_t j = 0; j < D; ++j)
+            {
+                Expansion centre;
+                for (const auto& vertex : vertices)
+                {centre = grow_expansion(centre, vertex[j]);}
+                double coordinate = 0.0;
+                try
+                {
+                    if constexpr (D == 2)
+                    {coordinate = estimate_scaled_expansion({centre, exponents[j] + 1}, 6);}
+                    else
+                    {coordinate = estimate_scaled_expansion({centre, exponents[j] - 2}, 1);}
+                }
+                catch (const std::underflow_error&)
+                {coordinate = 0.0;}
+                if (!std::isfinite(coordinate))
+                {throw std::invalid_argument("Invalid simplex centre.");}
+                centres(c, j) = coordinate;
+            }
+        }
+        return py::make_tuple(cell_volumes, cell_centres);
+    }
+
     template <std::size_t D>
     struct CellSimplex
     {Expansion determinant; Vector<D> centre_offset;};
@@ -309,7 +377,16 @@ namespace
             // Calculate the unit normal.
             const auto normal = scaled_area_vector / magnitude;
             // Calculate signed simplex areas.
-            const auto [simplex_areas, total_area] = compute_normalised_signed_simplex_areas(simplex_vectors, area_exponents, common_exponent, normal, 1.0);
+            std::vector<double> simplex_areas;
+            Expansion total_area;
+            if (simplex_vectors.size() == 1)
+            {total_area = make_expansion(compensated_dot_product(scaled_area_vector, normal));}
+            else
+            {
+                auto result = compute_normalised_signed_simplex_areas(simplex_vectors, area_exponents, common_exponent, normal, 1.0);
+                simplex_areas = std::move(result.simplex_areas);
+                total_area = std::move(result.total_area);
+            }
             // Validate the total signed area.
             const double area = estimate_expansion(total_area);
             if (!std::isfinite(area) || area <= 0.0)
@@ -317,17 +394,26 @@ namespace
             // Calculate the face centroid.
             if constexpr (D == 3)
             {
-                ExpansionVector<D> weighted_centre;
-                for (std::size_t i = 0; i < simplex_areas.size(); ++i)
+                if (vertices.size() == 3)
                 {
-                    const double weight = simplex_areas[i] / area;
-                    const auto offset = ((vertices[i + 1] - a) + (vertices[i + 2] - a)) / 3.0;
                     for (std::size_t j = 0; j < D; ++j)
-                    {weighted_centre[j] = grow_expansion(weighted_centre[j], weight * offset[j]);}
+                    {
+                        for (const auto& vertex : vertices)
+                        {centre[j] = grow_expansion(centre[j], vertex[j]);}
+                    }
                 }
-                for (std::size_t j = 0; j < D; ++j)
+                else
                 {
-                    centre[j] = grow_expansion(weighted_centre[j], a[j]);
+                    ExpansionVector<D> weighted_centre;
+                    for (std::size_t i = 0; i < simplex_areas.size(); ++i)
+                    {
+                        const double weight = simplex_areas[i] / area;
+                        const auto offset = ((vertices[i + 1] - a) + (vertices[i + 2] - a)) / 3.0;
+                        for (std::size_t j = 0; j < D; ++j)
+                        {weighted_centre[j] = grow_expansion(weighted_centre[j], weight * offset[j]);}
+                    }
+                    for (std::size_t j = 0; j < D; ++j)
+                    {centre[j] = grow_expansion(weighted_centre[j], a[j]);}
                 }
             }
             // Apply the deferred factor of one half in three dimensions.
@@ -358,17 +444,18 @@ namespace
             if (!nonzero_area_vector)
             {throw std::invalid_argument("Unrepresentable face area vector at face " + std::to_string(f) + ".");}
             areas(f) = physical_area;
-            // Restore the physical centroid coordinates.
-            constexpr unsigned int centre_divisor = (D == 2) ? 2 : 1;
+            const bool triangle = (D == 3 && vertices.size() == 3);
+            const unsigned int centre_divisor = (D == 2) ? 2 : (triangle ? 6 : 1);
+            const int centre_exponent_shift = triangle ? 1 : 0;
             for (std::size_t j = 0; j < D; ++j)
             {
                 double coordinate = 0.0;
                 try
-                {coordinate = estimate_scaled_expansion({centre[j], exponents[j]}, centre_divisor);}
+                {coordinate = estimate_scaled_expansion({centre[j], exponents[j] + centre_exponent_shift}, centre_divisor);}
                 catch (const std::underflow_error&)
-                {coordinate = 0.0;}// A centroid coordinate may legitimately round to zero.
+                {coordinate = 0.0;}
                 if (!std::isfinite(coordinate))
-                {throw std::invalid_argument("Invalid face centre at face " +std::to_string(f) + ".");}
+                {throw std::invalid_argument("Invalid face centre at face " + std::to_string(f) + ".");}
                 centres(f, j) = coordinate;
                 area_vectors(f, j) = physical_area_vector[j];
                 normals(f, j) = normal[j];
@@ -453,4 +540,19 @@ py::tuple compute_face_geometry(
     if (dimension == 2)
     {return compute_face_geometry_impl<2>(points, face_connectivity, face_offsets);}
     return compute_face_geometry_impl<3>(points, face_connectivity, face_offsets);
+}
+
+py::tuple compute_simplex_cell_geometry(
+    py::array_t<double, py::array::c_style> points,
+    py::array_t<py::ssize_t, py::array::c_style> cell_connectivity
+)
+{
+    validate_points(points);
+    const auto dimension = points.shape(1);
+    const auto count = dimension + 1;
+    if (cell_connectivity.ndim() != 1 || cell_connectivity.size() == 0 || cell_connectivity.size() % count != 0)
+    {throw std::invalid_argument("Invalid simplex connectivity.");}
+    if (dimension == 2)
+    {return compute_simplex_cell_geometry_impl<2>(points, cell_connectivity);}
+    return compute_simplex_cell_geometry_impl<3>(points, cell_connectivity);
 }

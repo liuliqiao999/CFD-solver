@@ -240,22 +240,24 @@ namespace mathematics
 
         inline unsigned int divide_by_three(Accumulator& accumulator)
         {
-            unsigned int remainder = 0;
-            for (std::size_t i = accumulator.size(); i-- > 0;)
+            constexpr std::uint64_t mask = 0xffffffffULL;
+            std::uint64_t remainder = 0;
+            std::size_t i = accumulator.size();
+            while (i > 0 && accumulator[i - 1] == 0)
+            {--i;}
+            while (i > 0)
             {
-                std::uint64_t quotient = 0;
-                for (unsigned int bit = 64; bit-- > 0;)
-                {
-                    remainder = (remainder << 1) | static_cast<unsigned int>((accumulator[i] >> bit) & std::uint64_t{1});
-                    if (remainder >= 3)
-                    {
-                        remainder -= 3;
-                        quotient |= std::uint64_t{1} << bit;
-                    }
-                }
-                accumulator[i] = quotient;
+                --i;
+                const std::uint64_t word = accumulator[i];
+                const std::uint64_t high = (remainder << 32) | (word >> 32);
+                const std::uint64_t q_high = high / 3;
+                remainder = high % 3;
+                const std::uint64_t low = (remainder << 32) | (word & mask);
+                const std::uint64_t q_low = low / 3;
+                remainder = low % 3;
+                accumulator[i] = (q_high << 32) | q_low;
             }
-            return remainder;
+            return static_cast<unsigned int>(remainder);
         }
 
         inline bool has_lower_bits(const Accumulator& accumulator, long long limit)

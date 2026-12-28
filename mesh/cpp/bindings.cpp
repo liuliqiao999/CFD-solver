@@ -154,4 +154,10 @@ PYBIND11_MODULE(_mesh_backend, m) {
         },
         py::arg("vertices").noconvert()
     );
+        m.def(
+        "compute_simplex_cell_geometry",
+        &compute_simplex_cell_geometry,
+        py::arg("points").noconvert(),
+        py::arg("cell_connectivity").noconvert()
+    );
 }
