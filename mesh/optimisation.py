@@ -22,7 +22,6 @@ def _boundary_relocation_displacement(position, face_centres, face_normals, regu
     dimension = position.size
     if (centres.ndim != 2 or centres.shape[1] != dimension or centres.shape[0] == 0 or normals.shape != centres.shape):
         raise ValueError("Invalid boundary constraint arrays.")
-
     if not all(np.all(np.isfinite(values)) for values in (position, centres, normals)):
         raise ValueError("Non-finite boundary constraints.")
     # Validate unit face normals.

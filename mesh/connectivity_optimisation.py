@@ -18,7 +18,6 @@ from itertools import combinations
 def _extract_face_flip_cavity(mesh, face_index):
     """
     Extract two adjacent simplex cells and their local cavity boundary for a potential connectivity transformation.
-
     Returns None for boundary faces or unsupported cell types.
     Does not modify the mesh or establish flip feasibility.
     """
@@ -62,7 +61,6 @@ def _extract_face_flip_cavity(mesh, face_index):
 def _generate_replacement_simplices(cavity):
     """
     Generate candidate simplex connectivity for a face flip.
-
     Supports 2-to-2 flips in 2D and 2-to-3 flips in 3D.
     Does not establish orientation or geometric feasibility.
     """
@@ -291,8 +289,7 @@ def _accept_face_flip(quality, thresholds = None, volume_tolerance = 1e-12, impr
     return (old_penalty - new_penalty) > improvement_tolerance
 
 ########## Connectivity Reconstruction ##########
-def _boundary_face_lookup(mesh):
-    # Map boundary vertex connectivity to current face indices.
+def _boundary_face_lookup(mesh): # Map boundary vertex connectivity to current face indices.
     return {tuple(sorted(mesh.get_face_vertices(face))): int(face) for face in mesh.boundary_faces}
 
 
