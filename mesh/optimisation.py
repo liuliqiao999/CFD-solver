@@ -1,3 +1,9 @@
+"""
+Vertex relocation optimisation.
+Improves mesh quality by relocating vertices while preserving cell connectivity, boundary coordinates and domain geometry.
+Includes displacement estimation, step limitation, local geometry updates, quality assessment and relocation acceptance.
+"""
+
 import math
 import numpy as np
 from copy import copy
@@ -246,13 +252,7 @@ def _refresh_local_geometry(template, points, geometry_cache = None):
     else:
         result.compute_cell_geometry()
         result.compute_face_geometry()
-    result.compute_cell_quality()
-    result.compute_face_shape_quality()
-    result.validate_cell_closure()
-    result.validate_face_planarity()
-    result.validate_face_convexity()
-    result.protect_mesh_data()
-    result.initialised = True
+    result._finalise_geometry()
     return result
 
 def _prepare_local_quality_cache(mesh, points, region):
@@ -442,11 +442,11 @@ def _try_relocate_vertex(
     # Calculate the candidate displacement
     displacement = _boundary_relocation_displacement(original, mesh.face_centres[faces], mesh.face_normals[faces], regularisation = regularisation)
     if not np.any(displacement):
-        return 0.0    
+        return 0.0
     step = _limit_vertex_step(mesh, points, vertex, displacement, adjacency, cell_offsets, minimum_measure_ratio = minimum_measure_ratio, safety = safety) # Determine the maximum safe step
     # Construct the affected local region.
     region = _build_relocation_region(mesh, vertex, adjacency, cell_offsets)
-    before = _evaluate_local_quality(mesh, points, region)    
+    before = _evaluate_local_quality(mesh, points, region)
     for _ in range(max_attempts): # Backtracking line search
         candidate = original + step * displacement
         if not np.all(np.isfinite(candidate)):

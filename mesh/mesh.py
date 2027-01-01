@@ -88,6 +88,12 @@ def validate_cell_types(dimension, types, n_cells):
 ########## /////----------Mesh Data Structure----------///// ##########
 class Mesh:
     def __init__(self, dimension, points, cells, cell_types, topology, spacing, geometry, source = "generated", motion = "static", refinement = "fixed", strict_geometry = False):
+        self._initialise_topology(dimension, points, cells, cell_types, topology, spacing, geometry, source, motion, refinement, strict_geometry)
+        self.compute_cell_geometry()
+        self.compute_face_geometry()
+        self._finalise_geometry()
+
+    def _initialise_topology(self, dimension, points, cells, cell_types, topology, spacing, geometry, source = "generated", motion = "static", refinement = "fixed", strict_geometry = False):
         self.initialised = False
         # Validate geometry validation mode.
         if not isinstance(strict_geometry, (bool, np.bool_)):
@@ -129,22 +135,14 @@ class Mesh:
         self.build_face_connectivity()
         self.identify_boundary_faces()
 
-        # Calculate mesh geometry.
-        self.compute_cell_geometry()
-        self.compute_face_geometry()
-
-        # Calculate fundamental mesh quality metrics.
+    def _finalise_geometry(self):
+        self.require_initialisation_stage()
         self.compute_cell_quality()
         self.compute_face_shape_quality()
-
-        # Validate fundamental mesh quality.
         self.validate_cell_closure()
         self.validate_face_planarity()
         self.validate_face_convexity()
-
-        # Protect validated mesh data.
         self.protect_mesh_data()
-        # Mark mesh construction as complete.
         self.initialised = True
 
     @property
@@ -193,13 +191,16 @@ class Mesh:
     def validate_cells(self, cells):
         if len(cells) == 0:
             raise ValueError("Mesh contains no cells.")
+        groups = {}
         for cell in cells:
-            # Validate the original connectivity before converting point indices to np.intp.
             if cell.ndim != 1:
                 raise ValueError("Invalid cell connectivity.")
-            if not np.issubdtype(cell.dtype, np.integer):
+            if cell.dtype.kind not in ("i", "u"):
                 raise ValueError("Point indices must be integers.")
-            if np.any(cell < 0) or np.any(cell >= self.n_points):
+            groups.setdefault(cell.dtype, []).append(cell)
+        for group in groups.values():
+            connectivity = np.concatenate(group)
+            if (np.any(connectivity < 0)) or (np.any(connectivity >= self.n_points)):
                 raise ValueError("Point index out of range.")
 
     def get_cell_faces(self, cell_index):
@@ -257,6 +258,10 @@ class Mesh:
 
     def compute_cell_geometry(self):
         self.require_initialisation_stage()
+        simplex_type = ("triangle" if self.dimension == 2 else "tetrahedron")
+        if (not self.strict_geometry) and (all(cell_type == simplex_type for cell_type in self.cell_types)):
+            (self.cell_volumes, self.cell_centres) = _mesh_backend.compute_simplex_cell_geometry(self.points, self.cell_connectivity)
+            return
         (self.cell_volumes, self.cell_centres) = _mesh_backend.compute_cell_geometry(self.points, self.cell_connectivity, self.cell_offsets, self.face_connectivity, self.face_offsets, self.cell_face_connectivity, self.cell_face_offsets, self.owner, self.neighbour, strict_geometry = self.strict_geometry)
 
     def decompose_face(self, face_index):
